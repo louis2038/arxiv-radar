@@ -1,0 +1,30 @@
+// Run with node tests/test_filters.js; exercise the UI's actual filtering code.
+const fs = require('node:fs');
+const vm = require('node:vm');
+const assert = require('node:assert/strict');
+const source = fs.readFileSync('web/app.js', 'utf8');
+const controls = Object.fromEntries(['search','category','min','max','from','to','sort','scored','scites-min','maturity','match','score-basis','list-filter'].map(id=>[id,{value:''}]));
+const paper=(id,scites,maturity,scores)=>({arxiv_id:id,title:id,abstract:'',authors:[],date:'2026-10-01',categories:['quant-ph'],scites,scite_indicator:maturity?{maturity}:null,scores,evaluations:Object.fromEntries(Object.entries(scores).map(([p,score])=>[p,{mean:score,upper:Math.min(100,score+10)}]))});
+const context={$:id=>controls[id],chosen:new Set(['Alice','Bob']),meanScore:(a,p)=>a.scores[p],data:{articles:[paper('none',null,null,{}),paper('zero',0,'C',{Alice:0}),paper('partial',5,'B',{Alice:50}),paper('both',10,'A',{Alice:70,Bob:30})]}};
+vm.createContext(context);
+vm.runInContext(source.slice(source.indexOf('const filterScore'),source.indexOf('function render(){')),context);
+function reset(){Object.values(controls).forEach(c=>c.value='');Object.assign(controls.scored,{value:'all'});controls.match.value='any';controls['score-basis'].value='mean';}
+const ids=()=>Array.from(context.filtered(),a=>a.arxiv_id);
+reset();controls['scites-min'].value='0';assert.deepEqual(new Set(ids()),new Set(['zero','partial','both']));
+controls['scites-min'].value='5';controls.maturity.value='B';assert.deepEqual(ids(),['partial']);
+reset();controls.min.value='50';assert.deepEqual(new Set(ids()),new Set(['partial','both']));
+controls.match.value='all';assert.deepEqual(ids(),[]);
+controls.min.value='30';assert.deepEqual(ids(),['both']);
+reset();controls.min.value='60';controls['score-basis'].value='upper';assert.deepEqual(new Set(ids()),new Set(['partial','both']));
+reset();controls.scored.value='missing';assert.deepEqual(ids(),['none']);
+controls.scored.value='existing';assert.equal(ids().length,3);
+reset();controls.sort.value='scites';assert.deepEqual(ids(),['both','partial','zero','none']);
+controls.sort.value='maturity';assert.deepEqual(ids(),['both','partial','zero','none']);
+controls.sort.value='score';assert.deepEqual(ids(),['both','partial','zero','none']);
+controls.match.value='all';assert.equal(ids()[0],'both');
+reset();context.data.articles[0].list_ids=[1];context.data.articles[2].list_ids=[1,2];
+controls['list-filter'].value='1';assert.deepEqual(new Set(ids()),new Set(['none','partial']));
+controls['scites-min'].value='1';assert.deepEqual(ids(),['partial']);
+controls['list-filter'].value='999';assert.deepEqual(ids(),[]);
+reset();context.chosen.clear();controls.min.value='0';assert.deepEqual(ids(),[]);
+console.log('Filter checks passed: combined filters, zero/missing values, people matching and sorts.');

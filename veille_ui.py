@@ -1,0 +1,228 @@
+"""Interface locale pour la veille arXiv (aucune dépendance web supplémentaire)."""
+import argparse
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+import json
+import mimetypes
+from pathlib import Path
+import secrets
+import threading
+import time
+from urllib.parse import urlparse
+
+from article_store import ArticleStore
+from score_metrics import summarize
+from scite_metrics import scite_indicator
+from score_articles import evaluate, load_profiles, readiness, MIN_CONFIDENCE, MIN_CONTEXT
+
+ROOT = Path(__file__).resolve().parent
+
+
+class Application:
+    def __init__(self, db, prompts):
+        self.db, self.prompts = db, prompts
+        self.token = secrets.token_urlsafe(32)
+        self.lock = threading.Lock()
+        self.reviews = {}
+        self.job = {"status": "idle", "done": 0, "total": 0, "scores": 0, "input_tokens": 0, "message": ""}
+
+    def snapshot(self):
+        store = ArticleStore(self.db)
+        try:
+            profiles = load_profiles(store, self.prompts)
+            by_version = {p["version"]: p["name"] for p in profiles}
+            articles = store.all_articles()
+            by_id = {a["arxiv_id"]: a for a in articles}
+            for article in articles:
+                article["list_ids"] = []
+            for row in store.connection.execute("SELECT list_id, arxiv_id FROM paper_list_items"):
+                by_id[row["arxiv_id"]]["list_ids"].append(row["list_id"])
+            for article in articles:
+                article["scite_indicator"] = scite_indicator(article)
+                article.pop("score", None)
+                article.pop("project_version", None)
+                article.pop("confidence", None)
+                article.pop("context", None)
+                article["scores"] = {p["name"]: None for p in profiles}
+                article["evaluations"] = {p["name"]: None for p in profiles}
+                article["history"] = []
+            for row in store.connection.execute("""SELECT e.*, p.profile_name,
+                r.input_tokens AS request_input_tokens, r.model FROM evaluations e
+                JOIN project_versions p ON p.version = e.project_version
+                LEFT JOIN model_requests r ON r.id = e.request_id ORDER BY e.evaluated_at DESC"""):
+                article = by_id[row["arxiv_id"]]
+                if row["project_version"] in by_version:
+                    article["scores"][by_version[row["project_version"]]] = row["score"]
+                    article["evaluations"][by_version[row["project_version"]]] = {
+                        "score": row["score"], "confidence": row["confidence"], "context": row["context"],
+                        "input_tokens": row["request_input_tokens"], "model": row["model"],
+                        "probabilities": json.loads(row["probabilities"]) if row["probabilities"] else None}
+                    evaluation = article["evaluations"][by_version[row["project_version"]]]
+                    evaluation.update(summarize(evaluation["score"], evaluation["probabilities"]))
+                article["history"].append({"person": row["profile_name"], "score": row["score"],
+                    "confidence": row["confidence"], "context": row["context"],
+                    "input_tokens": row["request_input_tokens"], "model": row["model"],
+                    "version": row["project_version"], "date": row["evaluated_at"]})
+            with self.lock:
+                job = dict(self.job)
+            return {"profiles": profiles, "articles": articles, "job": job, "lists": store.paper_lists(),
+                    "model_error": readiness(), "min_confidence": MIN_CONFIDENCE, "min_context": MIN_CONTEXT}
+        finally:
+            store.close()
+
+    def prepare(self, body):
+        persons, ids = body.get("persons"), body.get("ids")
+        if not isinstance(persons, list) or not persons or not all(isinstance(p, str) for p in persons):
+            raise ValueError("Select at least one person.")
+        if not isinstance(ids, list) or not ids or not all(isinstance(uid, str) for uid in ids):
+            raise ValueError("Select at least one paper.")
+        force = body.get("force", False)
+        if not isinstance(force, bool):
+            raise ValueError("Invalid rerun option.")
+        store = ArticleStore(self.db)
+        try:
+            available = {p["name"]: p for p in load_profiles(store, self.prompts)}
+            if set(persons) - available.keys():
+                raise ValueError("A selected person no longer exists.")
+            profiles = [available[p] for p in dict.fromkeys(persons)]
+            articles = [store.get(uid) for uid in dict.fromkeys(ids)]
+            if any(a is None for a in articles):
+                raise ValueError("A selected paper does not exist.")
+            error = readiness()
+            if error:
+                raise ValueError(error)
+        finally:
+            store.close()
+        review_id = secrets.token_urlsafe(24)
+        with self.lock:
+            self.reviews = {key: value for key, value in self.reviews.items() if value["expires"] > time.monotonic()}
+            self.reviews[review_id] = {"articles": articles, "profiles": profiles, "force": force,
+                                       "expires": time.monotonic() + 600}
+        return {"review_id": review_id, "papers": len(articles),
+                "persons": [p["name"] for p in profiles], "force": force}
+
+    def start(self, body):
+        with self.lock:
+            review = self.reviews.pop(body.get("review_id", ""), None)
+            if review is None or review["expires"] < time.monotonic():
+                raise ValueError("This review has expired. Review your selection again.")
+            if self.job["status"] == "running":
+                raise ValueError("An evaluation is already running.")
+            articles, profiles, force = review["articles"], review["profiles"], review["force"]
+            self.job = {"status": "running", "done": 0, "total": len(articles), "scores": 0,
+                        "input_tokens": 0, "message": "Evaluation in progress…"}
+        threading.Thread(target=self.worker, args=(articles, profiles, force), daemon=True).start()
+        return {"ok": True}
+
+    def worker(self, articles, profiles, force):
+        try:
+            store = ArticleStore(self.db)
+            def progress(done, total, scores, tokens):
+                with self.lock:
+                    self.job.update(done=done, total=total, scores=scores, input_tokens=tokens)
+            evaluate(store, articles, profiles, force, progress)
+            with self.lock:
+                self.job.update(status="done", message="Evaluation completed.")
+        except Exception as exc:
+            with self.lock:
+                self.job.update(status="error", message=(str(exc) if isinstance(exc, ValueError)
+                    else f"API failure: {type(exc).__name__}. Previously saved results are preserved."))
+
+
+class Handler(BaseHTTPRequestHandler):
+    def send(self, status, content, mime="application/json; charset=utf-8"):
+        payload = content if isinstance(content, bytes) else json.dumps(content, ensure_ascii=False).encode()
+        self.send_response(status)
+        self.send_header("Content-Type", mime)
+        self.send_header("Content-Length", str(len(payload)))
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("X-Content-Type-Options", "nosniff")
+        self.end_headers()
+        self.wfile.write(payload)
+
+    def valid_host(self):
+        return self.headers.get("Host") in {f"127.0.0.1:{self.server.server_port}", f"localhost:{self.server.server_port}"}
+
+    def do_GET(self):
+        if not self.valid_host():
+            return self.send(403, {"error": "Unauthorized host."})
+        path = urlparse(self.path).path
+        try:
+            if path == "/":
+                html = (ROOT / "web/index.html").read_text(encoding="utf-8")
+                return self.send(200, html.replace("__TOKEN__", self.server.app.token).encode(), "text/html; charset=utf-8")
+            if path.startswith("/vendor/"):
+                root = (ROOT / "web/vendor").resolve()
+                asset = (ROOT / "web" / path[1:]).resolve()
+                if not asset.is_relative_to(root) or not asset.is_file():
+                    return self.send(404, {"error": "Not found."})
+                return self.send(200, asset.read_bytes(), mimetypes.guess_type(str(asset))[0] or "application/octet-stream")
+            if path in ("/app.js", "/style.css", "/rich-text.js"):
+                mime = "text/javascript" if path.endswith("js") else "text/css"
+                return self.send(200, (ROOT / "web" / path[1:]).read_bytes(), mime + "; charset=utf-8")
+            if path == "/api/data":
+                return self.send(200, self.server.app.snapshot())
+            self.send(404, {"error": "Not found."})
+        except (ValueError, OSError) as exc:
+            self.send(400, {"error": str(exc)})
+
+    def do_POST(self):
+        if not self.valid_host() or self.headers.get("X-Veille-Token") != self.server.app.token:
+            return self.send(403, {"error": "Unauthorized request."})
+        try:
+            size = int(self.headers.get("Content-Length", "0"))
+            if not 0 < size <= 1024 * 1024:
+                raise ValueError("Request too large or empty.")
+            body = json.loads(self.rfile.read(size))
+            if not isinstance(body, dict):
+                raise ValueError("Invalid request.")
+            if self.path == "/api/review":
+                return self.send(200, self.server.app.prepare(body))
+            if self.path == "/api/run":
+                return self.send(200, self.server.app.start(body))
+            if self.path == "/api/lists":
+                store = ArticleStore(self.server.app.db)
+                try:
+                    result = store.edit_list(body.get("action"), body.get("ids"),
+                                             body.get("list_id"), body.get("name"))
+                    return self.send(200, result)
+                finally:
+                    store.close()
+            self.send(404, {"error": "Not found."})
+        except (ValueError, KeyError, TypeError) as exc:
+            self.send(400, {"error": str(exc)})
+
+    def log_message(self, format, *args):
+        pass
+
+
+def main():
+    parser = argparse.ArgumentParser(
+        description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter,
+        epilog="""Examples:
+  ./ui.sh
+  ./ui.sh --port 8767
+  python veille_ui.py --db articles.sqlite3 --prompts prompts --port 8767
+
+Open http://127.0.0.1:8765 (or your chosen port). Stop with Ctrl+C.
+To evaluate papers, install requirements-model.txt, set TYPESAFE_API_KEY in
+.env, and add one English Markdown profile per person to prompts/.
+Select people and papers, then Review evaluation -> Confirm and send.
+Input tokens are reported after each API call. Use collect.sh to collect papers.
+""")
+    parser.add_argument("--db", type=Path, default=ROOT / "articles.sqlite3", help="SQLite database (default: articles.sqlite3).")
+    parser.add_argument("--prompts", type=Path, default=ROOT / "prompts", help="Markdown research profiles (default: prompts/).")
+    parser.add_argument("--port", type=int, default=8765, help="Local HTTP port (default: 8765).")
+    args = parser.parse_args()
+    server = ThreadingHTTPServer(("127.0.0.1", args.port), Handler)
+    server.app = Application(args.db, args.prompts)
+    print(f"Interface : http://127.0.0.1:{server.server_port}", flush=True)
+    try:
+        server.serve_forever()
+    except KeyboardInterrupt:
+        pass
+    finally:
+        server.server_close()
+
+
+if __name__ == "__main__":
+    main()

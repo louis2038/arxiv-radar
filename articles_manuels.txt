@@ -1,0 +1,4 @@
+# Un identifiant ou un lien par ligne ; supprimer le # pour l'activer.
+# Utilisation : --manual-file articles_manuels.txt
+# 1706.03762
+# https://arxiv.org/abs/quant-ph/9901001

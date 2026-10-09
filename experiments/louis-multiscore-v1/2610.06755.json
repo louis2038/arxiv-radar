@@ -1,0 +1,93 @@
+{
+  "experiment_id": "05f8a8485037d649f479de56f066549dffb75235f37d08847a54f8a04c271490",
+  "fetched_at": "2026-11-02T15:58:54.707229+00:00",
+  "response": {
+    "model": "jev-1.14.0",
+    "answers": {
+      "legacy_control": {
+        "type": "score",
+        "score": 3.75,
+        "confidence": 0.79,
+        "legend": {
+          "0": "The paper studies a different scientific problem with no identifiable connection to the research profile.",
+          "1": "The paper shares a broad research area, but its contribution does not address the profile's research questions.",
+          "2": "The paper presents a method or result that could be applied indirectly to a research question in the profile.",
+          "3": "The paper's main contribution directly addresses a research question in the profile.",
+          "4": "The paper's main contribution addresses the central research problem described in the profile."
+        },
+        "probabilities": {
+          "0": 0.0,
+          "1": 0.0,
+          "2": 0.01,
+          "3": 0.23,
+          "4": 0.76
+        }
+      },
+      "profile_control": {
+        "type": "score",
+        "score": 3.68,
+        "confidence": 0.74,
+        "legend": {
+          "0": "The paper studies a different scientific problem with no identifiable connection to the research profile.",
+          "1": "The paper shares a broad research area, but its contribution does not address the profile's research questions.",
+          "2": "The paper presents a method or result that could be applied indirectly to a research question in the profile.",
+          "3": "The paper's main contribution directly addresses a research question in the profile.",
+          "4": "The paper's main contribution addresses the central research problem described in the profile."
+        },
+        "probabilities": {
+          "0": 0.0,
+          "1": 0.0,
+          "2": 0.01,
+          "3": 0.29,
+          "4": 0.7
+        }
+      },
+      "direct": {
+        "type": "score",
+        "score": 2.81,
+        "confidence": 0.82,
+        "legend": {
+          "0": "The reported results concern a different problem, with no identifiable bearing on a listed research question.",
+          "1": "The reported results concern related scientific objects, but do not address a listed research question or an identifiable part of it.",
+          "2": "The reported results address an identifiable part of a listed research question, or address it under assumptions that require a substantive change to the profile's setting.",
+          "3": "The reported results provide an answer, bound, counterexample, or limitation directly applicable to a listed research question in the profile's setting."
+        },
+        "probabilities": {
+          "0": 0.0,
+          "1": 0.0,
+          "2": 0.18,
+          "3": 0.82
+        }
+      },
+      "methods": {
+        "type": "score",
+        "score": 2.18,
+        "confidence": 0.76,
+        "legend": {
+          "0": "No method, technique, or reusable result is identifiable as applicable to a task described in the profile.",
+          "1": "The paper uses a related methodological approach, but no concrete transfer to a task in the profile is identifiable.",
+          "2": "An identifiable method or result could support a specific task in the profile, but requires substantive adaptation.",
+          "3": "An identifiable method or result applies to a specific task in the profile with compatible assumptions and little adaptation."
+        },
+        "probabilities": {
+          "0": 0.0,
+          "1": 0.03,
+          "2": 0.76,
+          "3": 0.21
+        }
+      },
+      "direct_context": {
+        "type": "noul",
+        "noul": 0.76
+      },
+      "methods_context": {
+        "type": "noul",
+        "noul": 0.51
+      }
+    },
+    "usage": {
+      "input_tokens": 10332,
+      "output_tokens": 92
+    }
+  }
+}

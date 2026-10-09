@@ -1,0 +1,369 @@
+"""SQLite : articles uniques et évaluations par version de description du projet."""
+import argparse
+from datetime import date, datetime, timezone
+import hashlib
+import json
+import math
+from pathlib import Path
+import re
+import sqlite3
+
+
+class ArticleStore:
+    def __init__(self, path):
+        path = Path(path)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        self.connection = sqlite3.connect(path, timeout=30)
+        self.connection.row_factory = sqlite3.Row
+        self.connection.execute("PRAGMA foreign_keys = ON")
+        self.connection.executescript("""
+            CREATE TABLE IF NOT EXISTS articles (
+                arxiv_id TEXT PRIMARY KEY NOT NULL,
+                publication_date TEXT NOT NULL,
+                authors TEXT NOT NULL,
+                title TEXT NOT NULL,
+                abstract TEXT NOT NULL,
+                categories TEXT NOT NULL
+            );
+            CREATE TABLE IF NOT EXISTS project_versions (
+                version TEXT PRIMARY KEY NOT NULL,
+                profile_name TEXT NOT NULL DEFAULT 'project',
+                description TEXT NOT NULL,
+                created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+            );
+            CREATE TABLE IF NOT EXISTS evaluations (
+                arxiv_id TEXT NOT NULL REFERENCES articles(arxiv_id),
+                project_version TEXT NOT NULL REFERENCES project_versions(version),
+                score REAL NOT NULL CHECK(score >= 0 AND score <= 100),
+                evaluated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                PRIMARY KEY (arxiv_id, project_version)
+            );
+            CREATE TABLE IF NOT EXISTS paper_lists (
+                id INTEGER PRIMARY KEY,
+                name TEXT NOT NULL,
+                name_key TEXT NOT NULL UNIQUE,
+                created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+            );
+            CREATE TABLE IF NOT EXISTS paper_list_items (
+                list_id INTEGER NOT NULL REFERENCES paper_lists(id) ON DELETE CASCADE,
+                arxiv_id TEXT NOT NULL REFERENCES articles(arxiv_id) ON DELETE CASCADE,
+                added_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                PRIMARY KEY (list_id, arxiv_id)
+            );
+        """)
+        article_columns = {r["name"] for r in self.connection.execute("PRAGMA table_info(articles)")}
+        for name, declaration in {
+            "scites": "INTEGER CHECK(scites >= 0)",
+            "scites_fetched_at": "TEXT",
+        }.items():
+            if name not in article_columns:
+                self.connection.execute(f"ALTER TABLE articles ADD COLUMN {name} {declaration}")
+        version_columns = {row["name"] for row in
+                           self.connection.execute("PRAGMA table_info(project_versions)")}
+        if "profile_name" not in version_columns:
+            self.connection.execute(
+                "ALTER TABLE project_versions ADD COLUMN profile_name TEXT NOT NULL DEFAULT 'project'")
+        # Migration atomique de l'ancienne échelle, une seule fois.
+        definition = self.connection.execute(
+            "SELECT sql FROM sqlite_master WHERE name = 'evaluations'").fetchone()[0]
+        if re.search(r"score\s*<=\s*1\s*\)", definition):
+            with self.connection:
+                self.connection.execute("BEGIN IMMEDIATE")
+                self.connection.execute("ALTER TABLE evaluations RENAME TO evaluations_old")
+                self.connection.execute("""CREATE TABLE evaluations (
+                    arxiv_id TEXT NOT NULL REFERENCES articles(arxiv_id),
+                    project_version TEXT NOT NULL REFERENCES project_versions(version),
+                    score REAL NOT NULL CHECK(score >= 0 AND score <= 100),
+                    evaluated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                    PRIMARY KEY (arxiv_id, project_version))""")
+                self.connection.execute("""INSERT INTO evaluations
+                    SELECT arxiv_id, project_version, score * 100, evaluated_at
+                    FROM evaluations_old""")
+                self.connection.execute("DROP TABLE evaluations_old")
+        self.connection.execute("""CREATE TABLE IF NOT EXISTS profile_settings (
+            profile_name TEXT PRIMARY KEY NOT NULL,
+            threshold REAL NOT NULL DEFAULT 75 CHECK(threshold >= 0 AND threshold <= 100))""")
+        self.connection.execute("""CREATE TABLE IF NOT EXISTS model_requests (
+            id INTEGER PRIMARY KEY,
+            arxiv_id TEXT NOT NULL REFERENCES articles(arxiv_id),
+            model TEXT NOT NULL,
+            input_tokens INTEGER CHECK(input_tokens >= 0),
+            created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP)""")
+        columns = {r["name"] for r in self.connection.execute("PRAGMA table_info(evaluations)")}
+        for name, declaration in {
+            "confidence": "REAL CHECK(confidence >= 0 AND confidence <= 1)",
+            "context": "REAL CHECK(context >= 0 AND context <= 1)",
+            "probabilities": "TEXT",
+            "request_id": "INTEGER REFERENCES model_requests(id)",
+        }.items():
+            if name not in columns:
+                self.connection.execute(f"ALTER TABLE evaluations ADD COLUMN {name} {declaration}")
+        self.connection.commit()
+
+    def close(self):
+        self.connection.close()
+
+    def paper_lists(self):
+        return [dict(row) for row in self.connection.execute("""SELECT l.id, l.name,
+            count(i.arxiv_id) AS count FROM paper_lists l LEFT JOIN paper_list_items i
+            ON i.list_id = l.id GROUP BY l.id ORDER BY l.name_key""")]
+
+    def edit_list(self, action, ids, list_id=None, name=None):
+        if action not in ("create", "add", "remove"):
+            raise ValueError("Unknown list action.")
+        if not isinstance(ids, list) or not ids or len(ids) > 10000:
+            raise ValueError("Select between 1 and 10000 papers.")
+        ids = list(dict.fromkeys(self.normalize_id(uid) for uid in ids))
+        if action == "create":
+            if not isinstance(name, str) or not name.strip() or len(name.strip()) > 120:
+                raise ValueError("List names must contain 1–120 characters.")
+            name = name.strip()
+        elif isinstance(list_id, bool) or not isinstance(list_id, int):
+            raise ValueError("Select a list.")
+        try:
+            with self.connection:
+                # Validate the whole selection before modifying membership.
+                for uid in ids:
+                    if not self.connection.execute("SELECT 1 FROM articles WHERE arxiv_id = ?", (uid,)).fetchone():
+                        raise ValueError("A selected paper no longer exists.")
+                if action == "create":
+                    list_id = self.connection.execute(
+                        "INSERT INTO paper_lists (name, name_key) VALUES (?, ?)",
+                        (name, name.casefold())).lastrowid
+                elif not self.connection.execute("SELECT 1 FROM paper_lists WHERE id = ?", (list_id,)).fetchone():
+                    raise ValueError("This list no longer exists.")
+                before = self.connection.total_changes
+                if action == "remove":
+                    self.connection.executemany("DELETE FROM paper_list_items WHERE list_id = ? AND arxiv_id = ?",
+                                                [(list_id, uid) for uid in ids])
+                else:
+                    self.connection.executemany("INSERT OR IGNORE INTO paper_list_items (list_id, arxiv_id) VALUES (?, ?)",
+                                                [(list_id, uid) for uid in ids])
+                changed = self.connection.total_changes - before
+        except sqlite3.IntegrityError as exc:
+            raise ValueError("A list with this name already exists.") from exc
+        return {"list_id": list_id, "changed": changed}
+
+    @staticmethod
+    def normalize_id(value):
+        if not isinstance(value, str) or not re.fullmatch(
+            r"(?:\d{4}\.\d{4,5}|[a-z-]+(?:\.[A-Z]+)?/\d{7})(?:v[1-9]\d*)?", value
+        ):
+            raise ValueError(f"Identifiant arXiv invalide : {value!r}")
+        return re.sub(r"v\d+$", "", value)
+
+    @staticmethod
+    def decode(row):
+        return {"arxiv_id": row["arxiv_id"], "date": row["publication_date"],
+                "authors": json.loads(row["authors"]), "title": row["title"],
+                "abstract": row["abstract"], "categories": json.loads(row["categories"]),
+                "scites": row["scites"], "scites_fetched_at": row["scites_fetched_at"]}
+
+    def get(self, uid):
+        row = self.connection.execute("SELECT * FROM articles WHERE arxiv_id = ?",
+                                      (self.normalize_id(uid),)).fetchone()
+        return self.decode(row) if row else None
+
+    def add_articles(self, articles):
+        """Import atomique ; un article connu n'est ni remplacé ni réévalué."""
+        values = []
+        for article in articles:
+            uid = self.normalize_id(article["arxiv_id"])
+            stamp = date.fromisoformat(article["date"]).isoformat()
+            for key in ("title", "abstract"):
+                if not isinstance(article[key], str) or not article[key].strip():
+                    raise ValueError(f"{key} invalide pour {uid}")
+            for key in ("authors", "categories"):
+                if not isinstance(article[key], list) or not article[key] or not all(
+                    isinstance(item, str) and item.strip() for item in article[key]
+                ):
+                    raise ValueError(f"{key} invalide pour {uid}")
+            values.append((uid, stamp, json.dumps(article["authors"], ensure_ascii=False),
+                           article["title"], article["abstract"],
+                           json.dumps(article["categories"], ensure_ascii=False)))
+        before = self.connection.total_changes
+        with self.connection:
+            self.connection.executemany("""INSERT INTO articles
+                (arxiv_id, publication_date, authors, title, abstract, categories)
+                VALUES (?, ?, ?, ?, ?, ?)
+                ON CONFLICT(arxiv_id) DO NOTHING""", values)
+        return self.connection.total_changes - before
+
+    def save_scites(self, articles):
+        """Refresh observed counts independently of cached arXiv metadata and scores."""
+        values = []
+        for article in articles:
+            count, stamp = article.get("scites"), article.get("scites_fetched_at")
+            if count is None or stamp is None:
+                continue
+            if isinstance(count, bool) or not isinstance(count, int) or count < 0:
+                raise ValueError("Invalid Scite count.")
+            observed = datetime.fromisoformat(stamp)
+            if observed.tzinfo is None or observed.utcoffset() is None:
+                raise ValueError("Scite fetch timestamp must include a timezone.")
+            # UTC ISO strings are sortable; older observations cannot overwrite newer ones.
+            values.append((count, observed.astimezone(timezone.utc).isoformat(),
+                           self.normalize_id(article["arxiv_id"])))
+        with self.connection:
+            self.connection.executemany("""UPDATE articles
+                SET scites = ?, scites_fetched_at = ? WHERE arxiv_id = ?
+                AND (scites_fetched_at IS NULL OR scites_fetched_at <= ?)""",
+                [(count, stamp, uid, stamp) for count, stamp, uid in values])
+
+    def cached_fetch(self, ids, fetch):
+        """Appelle arXiv uniquement pour les identifiants absents."""
+        ids = list(dict.fromkeys(self.normalize_id(uid) for uid in ids))
+        found = {uid: value for uid in ids if (value := self.get(uid)) is not None}
+        missing = [uid for uid in ids if uid not in found]
+        if missing:
+            metadata = fetch(missing)
+            if set(missing) - metadata.keys():
+                raise ValueError("Réponse arXiv incomplète ; aucun article du lot enregistré.")
+            self.add_articles([metadata[uid] for uid in missing])
+            found.update({uid: self.get(uid) for uid in missing})
+        return found
+
+    def register_project(self, path, profile_name=None):
+        description = Path(path).read_text(encoding="utf-8")
+        if not description.strip():
+            raise ValueError("La description du projet est vide.")
+        profile_name = profile_name or Path(path).stem
+        if not profile_name.strip() or len(profile_name) > 120:
+            raise ValueError("Le nom du profil doit contenir entre 1 et 120 caractères.")
+        version = hashlib.sha256((profile_name + "\0" + description).encode("utf-8")).hexdigest()
+        with self.connection:
+            self.connection.execute("""INSERT OR IGNORE INTO project_versions
+                (version, profile_name, description) VALUES (?, ?, ?)""",
+                (version, profile_name, description))
+        return version
+
+    def annotate(self, articles, version):
+        for article in articles:
+            row = self.connection.execute(
+                "SELECT score, confidence, context FROM evaluations WHERE arxiv_id = ? AND project_version = ?",
+                (article["arxiv_id"], version)).fetchone() if version else None
+            article["score"] = row["score"] if row else None
+            article["confidence"] = row["confidence"] if row else None
+            article["context"] = row["context"] if row else None
+            article["project_version"] = version
+        return articles
+
+    def all_articles(self, version=None, pending=False):
+        if pending and not version:
+            raise ValueError("Une description du projet est nécessaire pour sélectionner les articles à évaluer.")
+        if pending:
+            rows = self.connection.execute("""SELECT a.* FROM articles a WHERE NOT EXISTS (
+                SELECT 1 FROM evaluations e WHERE e.arxiv_id = a.arxiv_id AND e.project_version = ?
+                AND e.confidence IS NOT NULL AND e.context IS NOT NULL
+                ) ORDER BY a.arxiv_id""", (version,))
+        else:
+            rows = self.connection.execute("SELECT * FROM articles ORDER BY arxiv_id")
+        return self.annotate([self.decode(row) for row in rows], version)
+
+    def save_scores(self, version, scores):
+        if not self.connection.execute("SELECT 1 FROM project_versions WHERE version = ?", (version,)).fetchone():
+            raise ValueError("Version de projet inconnue.")
+        values = []
+        for entry in scores:
+            uid, score = self.normalize_id(entry["arxiv_id"]), entry["score"]
+            if isinstance(score, bool) or not isinstance(score, (int, float)) or not math.isfinite(score) or not 0 <= score <= 100:
+                raise ValueError(f"Score attendu entre 0 et 100 pour {uid}.")
+            if self.get(uid) is None:
+                raise ValueError(f"Article inconnu : {uid}")
+            values.append((uid, version, score))
+        with self.connection:
+            self.connection.executemany("""INSERT INTO evaluations(arxiv_id, project_version, score)
+                VALUES (?, ?, ?) ON CONFLICT(arxiv_id, project_version) DO UPDATE
+                SET score = excluded.score, confidence = NULL, context = NULL,
+                probabilities = NULL, request_id = NULL, evaluated_at = CURRENT_TIMESTAMP""", values)
+
+    def save_evaluations(self, uid, result):
+        """Une consommation réelle par appel ; plusieurs personnes peuvent partager cet appel."""
+        uid = self.normalize_id(uid)
+        tokens = result["input_tokens"]
+        if tokens is not None and (isinstance(tokens, bool) or not isinstance(tokens, int) or tokens < 0):
+            raise ValueError("Invalid input token count.")
+        entries = result["evaluations"]
+        if not entries:
+            raise ValueError("Empty evaluation response.")
+        for entry in entries:
+            for key, maximum in (("score", 100), ("confidence", 1), ("context", 1)):
+                value = entry[key]
+                if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value) or not 0 <= value <= maximum:
+                    raise ValueError(f"Invalid {key}.")
+        with self.connection:
+            cursor = self.connection.execute(
+                "INSERT INTO model_requests(arxiv_id, model, input_tokens) VALUES (?, ?, ?)",
+                (uid, result["model"], tokens))
+            for entry in entries:
+                self.connection.execute("""INSERT INTO evaluations
+                    (arxiv_id, project_version, score, confidence, context, probabilities, request_id)
+                    VALUES (?, ?, ?, ?, ?, ?, ?)
+                    ON CONFLICT(arxiv_id, project_version) DO UPDATE SET
+                    score = excluded.score, confidence = excluded.confidence,
+                    context = excluded.context, probabilities = excluded.probabilities,
+                    request_id = excluded.request_id, evaluated_at = CURRENT_TIMESTAMP""",
+                    (uid, entry["version"], entry["score"], entry["confidence"], entry["context"],
+                     json.dumps(entry["probabilities"]), cursor.lastrowid))
+
+    def threshold(self, name):
+        row = self.connection.execute(
+            "SELECT threshold FROM profile_settings WHERE profile_name = ?", (name,)).fetchone()
+        return row[0] if row else 75
+
+    def set_threshold(self, name, score):
+        if isinstance(score, bool) or not isinstance(score, (int, float)) or not math.isfinite(score) or not 0 <= score <= 100:
+            raise ValueError("Threshold must be between 0 and 100.")
+        with self.connection:
+            self.connection.execute("""INSERT INTO profile_settings VALUES (?, ?)
+                ON CONFLICT(profile_name) DO UPDATE SET threshold = excluded.threshold""", (name, score))
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--db", type=Path, default=Path("articles.sqlite3"))
+    sub = parser.add_subparsers(dest="command", required=True)
+    imp = sub.add_parser("import-json", help="Importer un ancien export, sans requête réseau.")
+    imp.add_argument("file", type=Path)
+    for name in ("export", "pending"):
+        cmd = sub.add_parser(name, help="Exporter la base" if name == "export" else "Articles sans score pour cette description")
+        cmd.add_argument("--project", type=Path, required=(name == "pending"))
+        cmd.add_argument("--output", type=Path, required=True)
+    register = sub.add_parser("register-project", help="Enregistrer une version de la description Markdown.")
+    register.add_argument("--project", type=Path, required=True)
+    scores = sub.add_parser("scores", help="Importer des scores explicitement associés à une version.")
+    scores.add_argument("file", type=Path)
+    args = parser.parse_args()
+    store = None
+    try:
+        store = ArticleStore(args.db)
+        if args.command == "import-json":
+            data = json.loads(args.file.read_text(encoding="utf-8"))
+            print(f"{store.add_articles(data['articles'])} nouvel(s) article(s) importé(s).")
+        elif args.command == "scores":
+            data = json.loads(args.file.read_text(encoding="utf-8"))
+            store.save_scores(data["project_version"], data["scores"])
+            print(f"{len(data['scores'])} score(s) enregistré(s).")
+        elif args.command == "register-project":
+            version = store.register_project(args.project)
+            print(f"Version du projet : {version}")
+        else:
+            version = store.register_project(args.project, args.project.stem) if args.project else None
+            data = {"profile_name": args.project.stem if args.project else None,
+                    "score_scale": 100,
+                    "project_version": version,
+                    "articles": store.all_articles(version, args.command == "pending")}
+            args.output.parent.mkdir(parents=True, exist_ok=True)
+            temp = args.output.with_suffix(args.output.suffix + ".tmp")
+            temp.write_text(json.dumps(data, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+            temp.replace(args.output)
+            print(f"{len(data['articles'])} article(s) exporté(s) dans {args.output}.")
+    except (ValueError, KeyError, TypeError, OSError, sqlite3.Error) as exc:
+        parser.exit(1, f"Erreur : {exc}\n")
+    finally:
+        if store:
+            store.close()
+
+
+if __name__ == "__main__":
+    main()

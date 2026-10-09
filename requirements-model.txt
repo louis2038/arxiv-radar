@@ -1,0 +1,2 @@
+# Interface : bibliothèque standard Python. SDK nécessaire seulement pour noter.
+typesafe-sdk==0.7.3
