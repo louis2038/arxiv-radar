@@ -16,3 +16,6 @@ articles.json.tmp
 
 artifacts/
 downloaded_files/
+
+backups/
+prompts/.history/

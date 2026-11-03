@@ -89,70 +89,93 @@ les délais, les autres moteurs et la connexion CDP.
 Ouvrir <http://127.0.0.1:8765> ou le port choisi. Arrêt avec Ctrl+C.
 `--db` et `--prompts` permettent de choisir d’autres chemins.
 
-Les profils sont des fichiers anglais dans `prompts/`, nommés par personne,
-par exemple `louis.md`. Markdown et formules LaTeX sont envoyés comme texte.
-Modifier une description crée une nouvelle version ; les anciens résultats
-restent consultables. `test.md` est un exemple fictif à adapter.
+Les profils sont enregistrés dans **SQLite**, avec toutes leurs versions. En haut
+le panneau **Research profiles** permet de choisir une personne ou de la créer,
+puis de modifier ses domaines et ses questions dans des champs séparés. Les
+lettres et numéros sont automatiques. **Save profile** enregistre une version
+sans appeler le modèle. **Saved versions** permet de relire les versions précédentes.
 
-L’interface est en anglais. Cocher les personnes, filtrer par date, catégorie,
-texte ou score, puis sélectionner les articles. La sélection reste conservée
-quand les filtres changent, y compris entre pages. **Review evaluation** prépare
-la sélection ; **Confirm and send** déclenche les appels. La revue expire après
-dix minutes et fige les descriptions. **Recalculate** refait les résultats déjà
-complets ; sinon seuls les couples manquants ou incomplets sont évalués.
+Le contenu enregistré est du Markdown, sous cette forme :
 
-Un appel contient un article, avec une question Score et une question Noul par
-personne. Les résultats sont enregistrés après chaque article terminé. Aucun
-compteur de tokens ni coût estimé n’est affiché : les tokens d’entrée réels
-renvoyés par l’API sont conservés par appel, pas par personne.
+```markdown
+# A
+Description du domaine A, avec ses hypothèses et son contexte.
+
+## 1
+Première question ouverte.
+
+## 2
+Deuxième question ouverte.
+
+# B
+Description du domaine B.
+
+## 1
+Première question du domaine B.
+```
+
+Les descriptions et questions destinées au modèle sont à écrire en anglais.
+Markdown et LaTeX sont acceptés dans les champs. Le programme valide le format.
+Les fichiers `prompts/*.md` servent uniquement à l'import initial d'une base.
+Après cet import, modifier un fichier ne remplace pas le profil SQLite. L'outil
+`article_store.py register-project --project fichier.md` permet un import
+explicite si nécessaire. L'éditeur propose aussi **Download Markdown**.
+
+L'interface est en anglais. Choisir les personnes, filtrer les papiers puis les
+sélectionner. **Review evaluation** prépare les descriptions exactes et
+**Confirm and send** déclenche les appels. La revue expire après dix minutes.
+**Recalculate** demande une évaluation avec les profils courants. Sans cette
+option, les évaluations complètes déjà présentes sont réutilisées, y compris
+celles associées à une ancienne version du profil.
+
+Un appel contient un seul titre et abstract, partagés entre toutes les questions
+pour les personnes sélectionnées : un Score et un Noul de contexte par domaine.
+Les résultats sont enregistrés après chaque article terminé. Les tokens d'entrée
+réels sont conservés par appel et affichés après la réponse, sans estimation.
 
 ## Lire les scores
 
-Le [Score TypeSafe](https://docs.typesafe.ai/primitives/score) retourne une
-position entre 0 et 4 sur cinq niveaux descriptifs, ainsi qu’une distribution
-de probabilités `p₀ … p₄`. Les résultats bruts, le modèle, les tokens, la confiance
-et le contexte sont consultables dans **Details**.
-
-Le score affiché est calculé sur toute cette distribution :
+Pour chaque domaine, Jev évalue quatre niveaux : absence de lien, domaine partagé,
+lien avec au moins une question, résultat répondant directement à au moins une
+question. Une réponse directe peut être partielle, une borne, un contre-exemple
+ou une impossibilité. La distribution sur ces niveaux est `p₀ … p₃`.
 
 ```text
-mean = Σ pᵢ × (25 × i)
-spread = √[Σ pᵢ × (25 × i − mean)²]
-lower = max(0, mean − spread)
-upper = min(100, mean + spread)
+weights = [0, 10, 50, 100]
+score_area = Σ pᵢ × weights[i]
+score_paper_person = max(score_area)
+s1 = p₁ + p₂ + p₃
+s2 = p₂ + p₃
+s3 = p₃
+score_area = 10*s1 + 40*s2 + 50*s3
 ```
 
-Les petits écarts de somme dus à l’arrondi des probabilités sont tolérés
-(jusqu’à 0,005 par niveau). Le calcul utilise `pᵢ / Σ pᵢ` pour normaliser la
-distribution ; les probabilités brutes restent enregistrées sans modification.
+Les probabilités sont normalisées pour le calcul afin de tolérer de petits
+écarts d'arrondi (0,005 par niveau). Les probabilités brutes et le score brut
+Jev sur 0–3 restent conservés. Le tableau affiche le maximum sur 100 ; **Details**
+affiche tous les domaines, les niveaux, les probabilités, la confiance et le contexte.
+La dispersion est calculée sur les poids `[0,10,50,100]`. Celle du domaine gagnant
+n'est pas une distribution jointe du maximum ni un intervalle de confiance calibré.
 
-Affichage : `mean ± spread`, sur 100. Les valeurs sont calculées en pleine
-précision ; l’arrondi ne sert qu’à l’affichage. Il s’agit d’une moyenne et d’un
-écart-type de la distribution du modèle, **pas d’un intervalle de confiance
-calibré sur la pertinence réelle**. Une distribution bimodale reste visible dans
-Details. Sans distribution sauvegardée, l’incertitude reste inconnue.
+Modifier un profil conserve toutes les évaluations. La version courante est
+privilégiée si elle possède déjà une note ; sinon la dernière évaluation de la
+personne reste affichée avec **Previous profile version vN**. Un clic sur la
+version dans Details ouvre le profil exact utilisé. Les versions précédentes
+sont aussi accessibles dans l'éditeur. Les filtres portent sur les notes affichées,
+y compris les anciennes : changer de profil ne fait pas disparaître les scores.
 
-La [confiance TypeSafe](https://docs.typesafe.ai/confidence) résume cette même
-distribution ; elle n’est pas une probabilité que la note soit correcte. On ne
-la multiplie donc pas arbitrairement par la note. `context` est une question
-indépendante : la probabilité que le titre, l’abstract et le profil soient assez
-précis pour évaluer la proximité scientifique. Un faible contexte n’indique pas
-un sujet hors domaine.
+Une empreinte inclut le profil, la question, les critères, les poids et la règle
+d'agrégation. La spécification de calcul et le texte des profils sont conservés
+en SQLite. Changer la formulation d'une question ou les poids ne réutilise pas
+silencieusement la même identité de version. Aucune édition ne lance d'inférence.
 
-Tous les articles sont regroupés dans un tableau avec un panneau de filtres :
-- Personnes : champ de recherche avec suggestions, ajout par Entrée ou Add, retrait par ×.
-- Score minimum/maximum inclusif, sur la moyenne ou `moyenne + incertitude`.
-- « Any person » : au moins une personne sélectionnée satisfait la plage de scores.
-  « Every person » : toutes doivent avoir une note dans cette plage.
-- Scites minimum et lettre A/B/C (ou relevé inconnu).
-- Date, catégorie, recherche textuelle et présence d’une note.
-- Tri par date, titre, score, nombre de Scites ou lettre (A, B, C, inconnu).
-
-Le tri par score utilise le maximum pour « Any person », le minimum pour
-« Every person ». Les données manquantes sont placées en dernier ; un Scite
-inconnu ne satisfait pas un minimum de zéro. « No score » signifie qu’aucune
-personne sélectionnée n’a de note pour sa version actuelle. Les anciens seuils
-par personne ne sont plus utilisés. Confiance et contexte restent dans Details.
+Les filtres permettent de combiner personnes, score minimum/maximum, Scites,
+lettre A/B/C, date, catégorie, texte et présence d'une note. **Any person** exige
+qu'au moins une personne satisfasse la plage ; **Every person** l'exige de toutes.
+Les tris par score utilisent respectivement le maximum et le minimum des personnes.
+Les données manquantes sont placées en dernier. Un relevé Scite inconnu ne satisfait
+pas un minimum de zéro. Le filtre **Mean + uncertainty** utilise la borne haute
+du domaine gagnant pour chaque personne.
 
 ## Listes personnelles et affichage
 
@@ -180,26 +203,28 @@ collect.sh / ui.sh       Lanceurs documentés
 scrape_scirate.py        Collecte SciRate et métadonnées arXiv
 article_store.py         SQLite, import/export et versions des profils
 score_articles.py        Questions et appels au SDK TypeSafe
-score_metrics.py         Moyenne, dispersion et bornes
+domain_scoring.py        Échelle par domaine, pondération et version de calcul
+research_profiles.py     Validation et format Markdown des profils
+score_metrics.py         Lecture des anciennes échelles
 veille_ui.py / web/      Serveur local et interface
-prompts/                Descriptions de recherche
+prompts/                Profils pour import initial ou explicite
 scripts/                Choix de l’environnement Python
 tests/                 Tests locaux sans API payante
 tools/                 Diagnostic SeleniumBase
-artifacts/             Anciens rapports et captures de diagnostic
 ```
 
 `articles.sqlite3` est la base persistante, ignorée par Git. Elle contient :
 
 - `articles` : ID arXiv primaire, date, auteurs, titre, abstract, catégories ;
-- `project_versions` : nom de personne et contenu de chaque version ;
-- `evaluations` : score normalisé, confiance, contexte et distribution par
+- `profiles` : personne et version active ;
+- `project_versions` : nom de personne, numéro et contenu intégral de chaque version ;
+- `scoring_specs` : questions, critères, poids et agrégation versionnés ;
+- `evaluations` : maximum, détails par domaine, confiance, contexte et distribution par
   article/version, avec date de calcul et référence de l’appel ;
 - `model_requests` : modèle et tokens d’entrée réels par appel sauvegardé ;
-- `profile_settings` : anciens seuils conservés, désormais inutilisés.
+- Les anciennes bases peuvent encore contenir `profile_settings`, table historique inutilisée.
 
-Les bornes sont recalculées depuis les réponses sauvegardées : changer leur
-formule ne nécessite pas de rappeler le modèle. Une relance pour la même version
+Les détails sont conservés avec leur version de calcul. Une relance pour la même version
 remplace l’évaluation précédente ; l’historique conserve les versions de description,
 pas chaque relance. Les anciennes évaluations restent présentes ; leurs données
 manquantes restent `NULL`. Le registre des appels réussis ne remplace pas la

@@ -5,9 +5,9 @@ const size = 30;
 const sciteBadge = a => a.scite_indicator
  ? `<span class="scite-badge maturity-${escape(a.scite_indicator.maturity)}" title="${escape(a.scite_indicator.tooltip)}">${escape(a.scite_indicator.label)}</span>`
  : '<span class="metadata" title="No timestamped SciRate observation. Refresh with the collector.">—</span>';
-const complete = e => e && e.confidence != null && e.context != null;
+const complete = e => e && e.domains?.length && e.confidence!=null && e.context!=null;
 const fixed = n => n == null ? '—' : n.toFixed(2);
-const displayScore = e => !e ? '—' : e.uncertainty==null ? fmt(e.score) : `${fmt(e.mean)} ± ${fmt(e.uncertainty)}`;
+const displayScore = e => !e ? '—' : fmt(e.score);
 const meanScore = (a,p) => a.evaluations[p]?.mean ?? a.scores[p];
 let reviewId=null;
 const fmt = value => value === null || value === undefined ? '—' : value.toFixed(1);
@@ -50,7 +50,7 @@ function filtered(){
   if($('scites-min').value!=='' && (a.scites==null || a.scites<Number($('scites-min').value)))return false;
   const maturity=$('maturity').value;
   if(maturity && (a.scite_indicator?.maturity ?? 'unknown')!==maturity)return false;
-  const scores=people.map(p=>filterScore(a,p)), existing=scores.filter(s=>s!=null);
+  const scores=people.map(p=>filterScore(a,p));
   const hasScore=people.some(p=>meanScore(a,p)!=null);
   const state=$('scored').value;
   if(state!=='all' && !people.length)return false;
@@ -80,7 +80,7 @@ function render(){
  const pages=Math.max(1,Math.ceil(rows.length/size));page=Math.min(page,pages-1);
  $('count').textContent=`${rows.length} / ${data.articles.length}`;
  $('head').innerHTML=`<tr><th>Select</th><th>Paper</th><th>Published</th><th>Scites</th><th>Categories</th>${people.map(p=>`<th>${escape(p.name)} / 100</th>`).join('')}</tr>`;
- $('papers').innerHTML=rows.slice(page*size,(page+1)*size).map(a=>`<tr><td><input aria-label="Select ${escape(a.arxiv_id)}" data-id="${escape(a.arxiv_id)}" type="checkbox" ${selected.has(a.arxiv_id)?'checked':''}></td><td class="title"><button data-detail="${escape(a.arxiv_id)}">${richText(a.title,true,true)}</button><div class="metadata">${escape(a.arxiv_id)} · ${escape(a.authors.slice(0,3).join(', '))}${a.authors.length>3?'…':''}</div></td><td>${escape(a.date)}</td><td>${sciteBadge(a)}</td><td>${a.categories.map(escape).join(', ')}</td>${people.map(p=>{const e=a.evaluations[p.name];return `<td><span class="score">${displayScore(e)}</span>${e?`<div class="metadata">${e.context!=null&&e.context<data.min_context?'Needs context':!complete(e)?'Incomplete':e.confidence<data.min_confidence?'Low confidence':''}</div><button class="text-button" data-more="${escape(a.arxiv_id)}" data-person="${escape(p.name)}">Details</button>`:''}</td>`;}).join('')}</tr>`).join('') || `<tr><td colspan="${5+people.length}" class="empty">No papers match these filters.</td></tr>`;
+ $('papers').innerHTML=rows.slice(page*size,(page+1)*size).map(a=>`<tr><td><input aria-label="Select ${escape(a.arxiv_id)}" data-id="${escape(a.arxiv_id)}" type="checkbox" ${selected.has(a.arxiv_id)?'checked':''}></td><td class="title"><button data-detail="${escape(a.arxiv_id)}">${richText(a.title,true,true)}</button><div class="metadata">${escape(a.arxiv_id)} · ${escape(a.authors.slice(0,3).join(', '))}${a.authors.length>3?'…':''}</div></td><td>${escape(a.date)}</td><td>${sciteBadge(a)}</td><td>${a.categories.map(escape).join(', ')}</td>${people.map(p=>{const e=a.evaluations[p.name];return `<td><span class="score">${displayScore(e)}</span>${e?`<div class="metadata">${e.outdated?`Previous profile version v${escape(e.version_number)} · `:''}${e.winning_domain?`Area ${escape(e.winning_domain)} · `:''}${e.context!=null&&e.context<data.min_context?'Needs context':!complete(e)?'Incomplete':e.confidence<data.min_confidence?'Low confidence':''}</div><button class="text-button" data-more="${escape(a.arxiv_id)}" data-person="${escape(p.name)}">Details</button>`:''}</td>`;}).join('')}</tr>`).join('') || `<tr><td colspan="${5+people.length}" class="empty">No papers match these filters.</td></tr>`;
  $('papers').querySelectorAll('[data-id]').forEach(el=>el.onchange=()=>{el.checked?selected.add(el.dataset.id):selected.delete(el.dataset.id);selection();});
  $('papers').querySelectorAll('[data-detail]').forEach(el=>el.onclick=()=>detail(el.dataset.detail));
  $('papers').querySelectorAll('[data-more]').forEach(el=>el.onclick=()=>more(el.dataset.more,el.dataset.person));
@@ -101,8 +101,8 @@ function selection(){
 }
 function detail(uid){
  const a=data.articles.find(a=>a.arxiv_id===uid);
- $('detail-content').innerHTML=`<h2>${richText(a.title,true)}</h2><p>${escape(a.authors.join(', '))}</p><p>${escape(a.date)} · ${a.categories.map(escape).join(', ')} · <a href="https://arxiv.org/abs/${escape(uid)}" target="_blank" rel="noopener">arXiv ${escape(uid)}</a></p><div class="abstract rich-text">${richText(a.abstract)}</div><h3>Version history</h3>${a.history.length?`<table><tr><th>Person</th><th>Score / 100</th><th>Confidence</th><th>Context</th><th>Version</th><th>Evaluated (UTC)</th></tr>${a.history.map(h=>`<tr><td>${escape(h.person)}</td><td>${fmt(h.score)}</td><td>${fixed(h.confidence)}</td><td>${fixed(h.context)}</td><td>${escape(h.version.slice(0,10))}</td><td>${escape(h.date)}</td></tr>`).join('')}</table>`:'<p>No evaluations saved.</p>'}`;
- $('detail').showModal();
+ $('detail-content').innerHTML=`<h2>${richText(a.title,true)}</h2><p>${escape(a.authors.join(', '))}</p><p>${escape(a.date)} · ${a.categories.map(escape).join(', ')} · <a href="https://arxiv.org/abs/${escape(uid)}" target="_blank" rel="noopener">arXiv ${escape(uid)}</a></p><div class="abstract rich-text">${richText(a.abstract)}</div><h3>Version history</h3>${a.history.length?`<table><tr><th>Person</th><th>Score / 100</th><th>Confidence</th><th>Context</th><th>Profile version</th><th>Evaluated (UTC)</th></tr>${a.history.map(h=>`<tr><td>${escape(h.person)}</td><td>${fmt(h.score)}</td><td>${fixed(h.confidence)}</td><td>${fixed(h.context)}</td><td><button class="text-button" data-view-profile="${escape(h.version)}">v${escape(h.version_number)}${h.outdated?' (previous)':''}</button></td><td>${escape(h.date)}</td></tr>`).join('')}</table>`:'<p>No evaluations saved.</p>'}`;
+ bindProfileLinks();$('detail').showModal();
 }
 async function refresh(){
  try{
@@ -112,7 +112,7 @@ async function refresh(){
   const ids=new Set(data.articles.map(a=>a.arxiv_id));selected=new Set([...selected].filter(uid=>ids.has(uid)));
   const old=$('category').value,categories=[...new Set(data.articles.flatMap(a=>a.categories))].sort();
   $('category').innerHTML='<option value="">All</option>'+categories.map(c=>`<option value="${escape(c)}">${escape(c)}</option>`).join('');$('category').value=categories.includes(old)?old:'';
-  profiles();lists();render();
+  profiles();lists();syncEditorOptions();render();
   if(!data.model_error && data.job.status!=='idle')notice(`${data.job.message} ${data.job.done}/${data.job.total} papers · ${data.job.scores} evaluations saved. Input tokens: ${data.job.input_tokens ?? 'unavailable'}.`,data.job.status==='error');
   if(data.job.status==='running'&&!polling){polling=true;setTimeout(async()=>{polling=false;await refresh();},2000);}
  }catch(e){notice(e.message,true);}
@@ -127,12 +127,13 @@ $('force').onchange=selection;
 $('select-all').onclick=()=>{filtered().forEach(a=>selected.add(a.arxiv_id));render();};
 $('clear').onclick=()=>{selected.clear();render();};
 $('prev').onclick=()=>{page--;render();};$('next').onclick=()=>{page++;render();};
+$('close-saved-profile').onclick=()=>$('saved-profile').close();
 $('close').onclick=()=>$('detail').close();$('refresh').onclick=refresh;
 $('run').onclick=async()=>{
  try{
   const review=await api('/api/review',{persons:[...chosen],ids:[...selected],force:$('force').checked});
   reviewId=review.review_id;
-  $('review-content').innerHTML=`<p>${review.papers} selected papers · People: ${review.persons.map(escape).join(', ')}</p><p>${review.force?'Existing evaluations will be recalculated.':'Complete existing evaluations will be reused.'}</p>`;
+  $('review-content').innerHTML=`<p>${review.papers} selected papers · People: ${review.persons.map(escape).join(', ')}</p><p>${review.force?'Selected evaluations will use the current profiles.':'Saved evaluations, including previous profile versions, will be reused.'}</p>`;
   $('review').showModal();
  }catch(e){notice(e.message,true);}
 };
@@ -145,15 +146,18 @@ $('confirm-run').onclick=async()=>{
 };
 function more(uid,person){
  const a=data.articles.find(a=>a.arxiv_id===uid),e=a.evaluations[person];
- const levels=[
-  'Different scientific problem; no identifiable connection.',
-  'Broad research area shared; contribution does not address the research questions.',
-  'Method or result could apply indirectly to a research question.',
-  'Main contribution directly addresses a research question.',
-  'Main contribution addresses the central research problem.',
- ];
- $('detail-content').innerHTML=`<h2>${escape(person)} · ${richText(a.title,true)}</h2><p>Score: ${displayScore(e)} / 100<br>Interval: ${fmt(e.lower)} – ${fmt(e.upper)}<br>Raw Jev score: ${fixed(e.raw_score)} / 4<br>Confidence: ${fixed(e.confidence)}<br>Probability of sufficient context: ${fixed(e.context)}<br>Input tokens (whole API request): ${e.input_tokens ?? 'unavailable'}<br>Model: ${escape(e.model ?? 'unavailable')}</p><p>The interval uses one standard deviation of the level distribution. It is not a calibrated confidence interval. Confidence describes the concentration of the model's score distribution, not the probability that the score is correct. Context is a separate judgment about whether the title, abstract and research profile provide enough information.</p><details><summary>Raw values</summary><pre class="description">${escape(JSON.stringify({score:e.raw_score,confidence:e.confidence,context:e.context,probabilities:e.probabilities},null,2))}</pre></details>${e.probabilities?`<table><tr><th>Relevance level</th><th>Probability</th></tr>${Object.entries(e.probabilities).map(([level,prob])=>`<tr><td>${escape(levels[Number(level)]??level)}</td><td>${fixed(prob)}</td></tr>`).join('')}</table>`:'<p>This older evaluation has no saved distribution. Recalculate it to get confidence and context.</p>'}`;
- $('detail').showModal();
+ $('detail-content').innerHTML=`<h2>${escape(person)} · ${richText(a.title,true)}</h2><p>Score: ${fmt(e.score)} / 100 · Best area: ${escape(e.winning_domain??'—')}<br>Profile: <button class="text-button" data-view-profile="${escape(e.version)}">v${escape(e.version_number)}${e.outdated?' · Previous profile version':''}</button><br>Model: ${escape(e.model??'unavailable')} · Input tokens (whole request): ${e.input_tokens??'unavailable'}</p>`+(e.domains??[]).map(d=>`<details class="domain-result" ${d.id===e.winning_domain?'open':''}><summary>Area ${escape(d.id)} · ${fmt(d.score)} / 100 ${d.id===e.winning_domain?'· highest score':''}</summary><div class="rich-text">${richText(d.description)}</div><ul>${d.questions.map(q=>`<li><strong>${escape(q.id)}</strong> ${richText(q.text,true)}</li>`).join('')}</ul><p>Score: ${fmt(d.score)} ± ${fmt(d.uncertainty)}<br>Confidence: ${fixed(d.confidence)} · Sufficient context: ${fixed(d.context)}<br>Raw Jev score: ${fixed(d.raw_score)} / 3</p><table><tr><th>Level</th><th>Weight</th><th>Probability</th></tr>${data.area_rubric.map((label,i)=>`<tr><td>${escape(label)}</td><td>${data.area_weights[i]}</td><td>${fixed(d.probabilities[i]??0)}</td></tr>`).join('')}</table><p>s1: ${fixed(d.s1)} · s2: ${fixed(d.s2)} · s3: ${fixed(d.s3)}</p></details>`).join('')+`<details><summary>Raw values</summary><pre class="description">${escape(JSON.stringify(e,null,2))}</pre></details>`;
+ bindProfileLinks();$('detail').showModal();
+}
+function bindProfileLinks(){
+ $('detail-content').querySelectorAll('[data-view-profile]').forEach(el=>el.onclick=()=>showSavedProfile(el.dataset.viewProfile));
+}
+function showSavedProfile(version){
+ const person=data.profiles.find(p=>p.versions.some(v=>v.version===version));
+ const saved=person?.versions.find(v=>v.version===version);
+ if(!saved)return;
+ $('saved-profile-content').innerHTML=`<h2>${escape(person.name)} · Profile v${escape(saved.version_number)}</h2><p>Saved ${escape(saved.created_at)} UTC</p><div class="rich-text">${richText(saved.description)}</div><details><summary>Markdown source</summary><pre class="description">${escape(saved.description)}</pre></details>`;
+ $('saved-profile').showModal();
 }
 let listSelection=[];
 $('save-list').onclick=()=>{
@@ -184,4 +188,5 @@ $('remove-list').onclick=async()=>{
   ids.forEach(id=>selected.delete(id));await refresh();notice(`${result.changed} paper${result.changed===1?'':'s'} removed from list.`);
  }catch(e){notice(e.message,true);selection();}
 };
+initProfileEditor();
 refresh();

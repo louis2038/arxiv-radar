@@ -7,6 +7,7 @@ import math
 from pathlib import Path
 import re
 import sqlite3
+from domain_scoring import SCORING_VERSION, SPEC, metric, aggregate
 
 
 class ArticleStore:
@@ -63,6 +64,24 @@ class ArticleStore:
         if "profile_name" not in version_columns:
             self.connection.execute(
                 "ALTER TABLE project_versions ADD COLUMN profile_name TEXT NOT NULL DEFAULT 'project'")
+        if 'version_number' not in version_columns:
+            self.connection.execute('ALTER TABLE project_versions ADD COLUMN version_number INTEGER')
+        if 'scoring_version' not in version_columns:
+            self.connection.execute('ALTER TABLE project_versions ADD COLUMN scoring_version TEXT')
+        for person in self.connection.execute('SELECT DISTINCT profile_name FROM project_versions').fetchall():
+            versions = self.connection.execute('SELECT version FROM project_versions WHERE profile_name = ? ORDER BY created_at, rowid', (person[0],)).fetchall()
+            for number, row in enumerate(versions, 1):
+                self.connection.execute('UPDATE project_versions SET version_number = ? WHERE version = ? AND version_number IS NULL', (number,row[0]))
+        self.connection.executescript("""
+            CREATE TABLE IF NOT EXISTS profiles (
+                name TEXT PRIMARY KEY,
+                current_version TEXT NOT NULL REFERENCES project_versions(version)
+            );
+            CREATE TABLE IF NOT EXISTS app_settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+            CREATE TABLE IF NOT EXISTS scoring_specs (version TEXT PRIMARY KEY, definition TEXT NOT NULL);
+        """)
+        self.connection.execute('INSERT OR IGNORE INTO scoring_specs VALUES (?, ?)', (SCORING_VERSION,json.dumps(SPEC)))
+        self.connection.commit()
         # Migration atomique de l'ancienne échelle, une seule fois.
         definition = self.connection.execute(
             "SELECT sql FROM sqlite_master WHERE name = 'evaluations'").fetchone()[0]
@@ -80,9 +99,6 @@ class ArticleStore:
                     SELECT arxiv_id, project_version, score * 100, evaluated_at
                     FROM evaluations_old""")
                 self.connection.execute("DROP TABLE evaluations_old")
-        self.connection.execute("""CREATE TABLE IF NOT EXISTS profile_settings (
-            profile_name TEXT PRIMARY KEY NOT NULL,
-            threshold REAL NOT NULL DEFAULT 75 CHECK(threshold >= 0 AND threshold <= 100))""")
         self.connection.execute("""CREATE TABLE IF NOT EXISTS model_requests (
             id INTEGER PRIMARY KEY,
             arxiv_id TEXT NOT NULL REFERENCES articles(arxiv_id),
@@ -94,6 +110,8 @@ class ArticleStore:
             "confidence": "REAL CHECK(confidence >= 0 AND confidence <= 1)",
             "context": "REAL CHECK(context >= 0 AND context <= 1)",
             "probabilities": "TEXT",
+            "domains": "TEXT",
+            "scoring_version": "TEXT",
             "request_id": "INTEGER REFERENCES model_requests(id)",
         }.items():
             if name not in columns:
@@ -224,18 +242,45 @@ class ArticleStore:
         return found
 
     def register_project(self, path, profile_name=None):
-        description = Path(path).read_text(encoding="utf-8")
-        if not description.strip():
-            raise ValueError("La description du projet est vide.")
-        profile_name = profile_name or Path(path).stem
-        if not profile_name.strip() or len(profile_name) > 120:
-            raise ValueError("Le nom du profil doit contenir entre 1 et 120 caractères.")
-        version = hashlib.sha256((profile_name + "\0" + description).encode("utf-8")).hexdigest()
+        path = Path(path)
+        return self.register_description(profile_name or path.stem, path.read_text(encoding='utf-8'))
+
+    def register_description(self, name, description, expected_revision=False):
+        if not isinstance(name,str) or not re.fullmatch(r'[\w-]{1,80}',name):
+            raise ValueError('Use 1–80 letters, digits, underscores or hyphens for a person name.')
+        if not isinstance(description,str) or not description.strip():
+            raise ValueError('Research profile is empty.')
+        version = hashlib.sha256((name+'\0'+description+'\0'+SCORING_VERSION).encode()).hexdigest()
         with self.connection:
+            self.connection.execute('BEGIN IMMEDIATE')
+            current = self.connection.execute('SELECT current_version FROM profiles WHERE name = ?', (name,)).fetchone()
+            # False is reserved for explicit CLI imports; UI writes always use optimistic concurrency.
+            if expected_revision is not False and (current[0] if current else None) != expected_revision:
+                raise ValueError('This profile changed or already exists. Reload it before saving.')
+            number = self.connection.execute('SELECT COALESCE(MAX(version_number),0)+1 FROM project_versions WHERE profile_name = ?', (name,)).fetchone()[0]
             self.connection.execute("""INSERT OR IGNORE INTO project_versions
-                (version, profile_name, description) VALUES (?, ?, ?)""",
-                (version, profile_name, description))
+                (version,profile_name,description,version_number,scoring_version) VALUES (?,?,?,?,?)""", (version,name,description,number,SCORING_VERSION))
+            self.connection.execute("""INSERT INTO profiles VALUES (?,?) ON CONFLICT(name)
+                DO UPDATE SET current_version=excluded.current_version""", (name,version))
         return version
+
+    def import_profiles_once(self, directory):
+        if self.connection.execute("SELECT 1 FROM app_settings WHERE key='profiles_imported'").fetchone():
+            return
+        for path in sorted(Path(directory).glob('*.md')):
+            if not self.connection.execute('SELECT 1 FROM profiles WHERE name=?',(path.stem,)).fetchone():
+                self.register_project(path)
+        with self.connection:
+            self.connection.execute("INSERT OR IGNORE INTO app_settings VALUES ('profiles_imported','1')")
+
+    def profiles(self):
+        return [dict(row) for row in self.connection.execute("""SELECT v.* FROM profiles p
+            JOIN project_versions v ON v.version=p.current_version ORDER BY p.name""")]
+
+    def profile_history(self, name):
+        return [dict(row) for row in self.connection.execute("""SELECT version, version_number,
+            description, created_at, scoring_version FROM project_versions
+            WHERE profile_name=? ORDER BY version_number DESC""",(name,))]
 
     def annotate(self, articles, version):
         for article in articles:
@@ -275,7 +320,7 @@ class ArticleStore:
             self.connection.executemany("""INSERT INTO evaluations(arxiv_id, project_version, score)
                 VALUES (?, ?, ?) ON CONFLICT(arxiv_id, project_version) DO UPDATE
                 SET score = excluded.score, confidence = NULL, context = NULL,
-                probabilities = NULL, request_id = NULL, evaluated_at = CURRENT_TIMESTAMP""", values)
+                probabilities = NULL, domains = NULL, scoring_version = NULL, request_id = NULL, evaluated_at = CURRENT_TIMESTAMP""", values)
 
     def save_evaluations(self, uid, result):
         """Une consommation réelle par appel ; plusieurs personnes peuvent partager cet appel."""
@@ -287,6 +332,21 @@ class ArticleStore:
         if not entries:
             raise ValueError("Empty evaluation response.")
         for entry in entries:
+            if entry.get('domains'):
+                if entry.get('scoring_version') != SCORING_VERSION:
+                    raise ValueError('Unknown scoring version.')
+                ids = []
+                for domain in entry['domains']:
+                    ids.append(domain['id'])
+                    calculated = metric(domain['probabilities'])
+                    if not math.isclose(domain['score'],calculated['score'],abs_tol=1e-9):
+                        raise ValueError('Area score does not match its probabilities.')
+                    for field in ('confidence','context'):
+                        value = domain[field]
+                        if isinstance(value,bool) or not isinstance(value,(int,float)) or not math.isfinite(value) or not 0<=value<=1:
+                            raise ValueError(f'Invalid area {field}.')
+                if len(set(ids)) != len(ids) or not math.isclose(entry['score'],max(d['score'] for d in entry['domains']),abs_tol=1e-9):
+                    raise ValueError('Invalid maximum area score.')
             for key, maximum in (("score", 100), ("confidence", 1), ("context", 1)):
                 value = entry[key]
                 if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value) or not 0 <= value <= maximum:
@@ -297,26 +357,15 @@ class ArticleStore:
                 (uid, result["model"], tokens))
             for entry in entries:
                 self.connection.execute("""INSERT INTO evaluations
-                    (arxiv_id, project_version, score, confidence, context, probabilities, request_id)
-                    VALUES (?, ?, ?, ?, ?, ?, ?)
+                    (arxiv_id, project_version, score, confidence, context, probabilities, request_id, domains, scoring_version)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
                     ON CONFLICT(arxiv_id, project_version) DO UPDATE SET
                     score = excluded.score, confidence = excluded.confidence,
                     context = excluded.context, probabilities = excluded.probabilities,
-                    request_id = excluded.request_id, evaluated_at = CURRENT_TIMESTAMP""",
+                    request_id = excluded.request_id, domains = excluded.domains, scoring_version = excluded.scoring_version, evaluated_at = CURRENT_TIMESTAMP""",
                     (uid, entry["version"], entry["score"], entry["confidence"], entry["context"],
-                     json.dumps(entry["probabilities"]), cursor.lastrowid))
-
-    def threshold(self, name):
-        row = self.connection.execute(
-            "SELECT threshold FROM profile_settings WHERE profile_name = ?", (name,)).fetchone()
-        return row[0] if row else 75
-
-    def set_threshold(self, name, score):
-        if isinstance(score, bool) or not isinstance(score, (int, float)) or not math.isfinite(score) or not 0 <= score <= 100:
-            raise ValueError("Threshold must be between 0 and 100.")
-        with self.connection:
-            self.connection.execute("""INSERT INTO profile_settings VALUES (?, ?)
-                ON CONFLICT(profile_name) DO UPDATE SET threshold = excluded.threshold""", (name, score))
+                     json.dumps(entry["probabilities"]), cursor.lastrowid,
+                     json.dumps(entry["domains"]) if entry.get("domains") else None, entry.get("scoring_version")))
 
 
 def main():

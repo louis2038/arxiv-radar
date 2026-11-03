@@ -6,7 +6,8 @@ import os
 from pathlib import Path
 
 from article_store import ArticleStore
-from score_metrics import summarize
+from research_profiles import parse_profile, revision
+from domain_scoring import RUBRIC as AREA_RUBRIC, QUESTION, CONTEXT_QUESTION, CONTEXT_CRITERIA, SCORING_VERSION, metric, aggregate
 
 # Cinq niveaux descriptifs : Jev retourne une position de 0 à 4.
 RUBRIC = [
@@ -35,13 +36,21 @@ def load_environment():
 
 
 def load_profiles(store, directory):
+    store.import_profiles_once(directory)
     profiles = []
-    for path in sorted(Path(directory).glob("*.md")):
-        version = store.register_project(path)
-        row = store.connection.execute(
-            "SELECT description FROM project_versions WHERE version = ?", (version,)).fetchone()
-        profiles.append({"name": path.stem, "version": version,
-                         "description": row[0]})
+    for row in store.profiles():
+        # A rubric change gets an immutable version too, without calling the API.
+        if row['scoring_version'] != SCORING_VERSION:
+            store.register_description(row['profile_name'],row['description'])
+            row = next(r for r in store.profiles() if r['profile_name']==row['profile_name'])
+        try:
+            domains, error = parse_profile(row['description']), None
+        except ValueError as exc:
+            domains, error = [], str(exc)
+        profiles.append(dict(name=row['profile_name'], version=row['version'],
+                             version_number=row['version_number'], description=row['description'],
+                             revision=row['version'], domains=domains, error=error,
+                             versions=store.profile_history(row['profile_name'])))
     return profiles
 
 
@@ -56,35 +65,30 @@ def readiness():
 
 def score_article(client, article, profiles):
     from typesafe_sdk import Noul, Score
-    questions = {}
-    for index, profile in enumerate(profiles):
-        questions[f"person_{index}"] = Score(
-            instructions={
-                "question": "How closely does the paper's scientific contribution match the research questions described in `research_profile`?",
-                "research_profile": profile["description"],
-            }, criteria=RUBRIC)
-        questions[f"context_{index}"] = Noul(instructions={
-            "question": "Does the paper's title and abstract provide enough information to assess its scientific relevance to `research_profile`?",
-            "research_profile": profile["description"],
-        }, criteria={
-            "true": "The paper's contribution and the profile's research questions are specific enough to judge their relationship, including a clear lack of relevance.",
-            "false": "The paper's contribution or the profile's research questions are too vague or incomplete to judge their relationship.",
-        })
-    response = client.system_one(
-        state={"title": article["title"], "abstract": article["abstract"]},
-        questions=questions)
+    questions, parsed = {}, []
+    for i, profile in enumerate(profiles):
+        domains = parse_profile(profile['description'])
+        parsed.append(domains)
+        for domain in domains:
+            key = f"person_{i}_{domain['id']}"
+            context = dict(research_area=domain['description'], research_questions=domain['questions'])
+            questions[key] = Score(instructions=dict(question=QUESTION, **context), criteria=AREA_RUBRIC)
+            questions[key+'_context'] = Noul(instructions=dict(question=CONTEXT_QUESTION, **context), criteria=CONTEXT_CRITERIA)
+    response = client.system_one(state={'title':article['title'], 'abstract':article['abstract']}, questions=questions)
     result = []
-    for index, profile in enumerate(profiles):
-        answer = response.scores[f"person_{index}"]
-        context = response.nouls[f"context_{index}"].noul
-        for value, maximum in ((answer.score, len(RUBRIC) - 1), (answer.confidence, 1), (context, 1)):
-            if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value) or not 0 <= value <= maximum:
-                raise ValueError("Invalid TypeSafe response; results were not saved.")
-        result.append({"version": profile["version"], "score": answer.score * 100 / (len(RUBRIC) - 1),
-                       "confidence": answer.confidence, "context": context,
-                       "probabilities": answer.probabilities})
-        summarize(result[-1]["score"], answer.probabilities, levels=len(RUBRIC))
-    return {"evaluations": result, "input_tokens": response.usage.input_tokens, "model": response.model}
+    for i, (profile, domains) in enumerate(zip(profiles,parsed)):
+        evaluated = []
+        for domain in domains:
+            key = f"person_{i}_{domain['id']}"
+            answer = response.scores[key]
+            context = response.nouls[key+'_context'].noul
+            for value, maximum in ((answer.score,3),(answer.confidence,1),(context,1)):
+                if isinstance(value,bool) or not isinstance(value,(int,float)) or not math.isfinite(value) or not 0 <= value <= maximum:
+                    raise ValueError('Invalid TypeSafe area response.')
+            evaluated.append({**domain, **metric(answer.probabilities), 'raw_score':answer.score,
+                              'confidence':answer.confidence, 'context':context, 'probabilities':answer.probabilities})
+        result.append(dict(aggregate(evaluated), version=profile['version']))
+    return {'evaluations':result,'input_tokens':response.usage.input_tokens,'model':response.model}
 
 
 def evaluate(store, articles, profiles, force=False, progress=None):
@@ -97,9 +101,10 @@ def evaluate(store, articles, profiles, force=False, progress=None):
     with TypeSafeClient(timeout=60) as client:
         for index, article in enumerate(articles):
             targets = [p for p in profiles if force or not store.connection.execute(
-                """SELECT 1 FROM evaluations WHERE arxiv_id = ? AND project_version = ?
-                   AND confidence IS NOT NULL AND context IS NOT NULL""",
-                (article["arxiv_id"], p["version"])).fetchone()]
+                """SELECT 1 FROM evaluations e JOIN project_versions v ON v.version=e.project_version
+                   WHERE e.arxiv_id = ? AND v.profile_name = ?
+                   AND e.confidence IS NOT NULL AND e.context IS NOT NULL AND e.domains IS NOT NULL""",
+                (article["arxiv_id"], p["name"])).fetchone()]
             if targets:
                 result = score_article(client, article, targets)
                 store.save_evaluations(article["arxiv_id"], result)

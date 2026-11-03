@@ -7,6 +7,8 @@ from unittest.mock import patch
 from article_store import ArticleStore
 from veille_ui import Application
 
+PROFILE = '# A\nQuantum cryptography\n## 1\nWhich observations certify quantum security?\n'
+
 ARTICLE = dict(arxiv_id="2609.40351", date="2026-09-25", authors=["Alice"],
                title="Quantum cryptography", abstract="A security proof.", categories=["quant-ph"])
 
@@ -19,7 +21,7 @@ class StoreTests(unittest.TestCase):
         self.prompts = self.root / "prompts"
         self.prompts.mkdir()
         self.profile = self.prompts / "test.md"
-        self.profile.write_text("Quantum cryptography", encoding="utf-8")
+        self.profile.write_text(PROFILE, encoding="utf-8")
         self.store = ArticleStore(self.db)
         self.store.add_articles([ARTICLE])
         self.version = self.store.register_project(self.profile)
@@ -72,7 +74,6 @@ class StoreTests(unittest.TestCase):
             "model": "offline", "input_tokens": 321,
             "evaluations": [dict(version=self.version, score=80, confidence=.1, context=.1,
                                   probabilities={3: .8, 4: .2})]})
-        self.store.set_threshold("test", 90)
         snapshot = Application(self.db, self.prompts).snapshot()
         self.assertNotIn("priority", snapshot["articles"][0]["evaluations"]["test"])
         self.assertNotIn("threshold", snapshot["profiles"][0])
@@ -86,7 +87,7 @@ class StoreTests(unittest.TestCase):
             app.start({"review_id": review["review_id"]})
             frozen = thread.call_args.kwargs["args"][1][0]
             self.assertEqual(frozen["version"], self.version)
-            self.assertEqual(frozen["description"], "Quantum cryptography")
+            self.assertEqual(frozen["description"], PROFILE)
             thread.return_value.start.assert_called_once()
             with self.assertRaises(ValueError):
                 app.start({"review_id": review["review_id"]})
@@ -122,13 +123,14 @@ class StoreTests(unittest.TestCase):
 
     def test_snapshot_has_current_scores_and_old_history(self):
         self.store.save_scores(self.version, [dict(arxiv_id=ARTICLE["arxiv_id"], score=80)])
-        self.store.set_threshold("test", 70)
         snapshot = Application(self.db, self.prompts).snapshot()
         self.assertEqual(snapshot["articles"][0]["scores"], {"test": 80})
         self.assertNotIn("threshold", snapshot["profiles"][0])
-        self.profile.write_text("Different research", encoding="utf-8")
+        self.profile.write_text("# A\nDifferent research\n## 1\nWhich Bell inequalities are useful?\n", encoding="utf-8")
+        self.store.register_project(self.profile)
         snapshot = Application(self.db, self.prompts).snapshot()
-        self.assertEqual(snapshot["articles"][0]["scores"], {"test": None})
+        self.assertEqual(snapshot["articles"][0]["scores"], {"test": 80})
+        self.assertTrue(snapshot["articles"][0]["evaluations"]["test"]["outdated"])
         self.assertEqual(snapshot["articles"][0]["history"][0]["score"], 80)
 
     def test_migration_from_legacy_scale_once(self):

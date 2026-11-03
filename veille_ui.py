@@ -3,6 +3,7 @@ import argparse
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 import mimetypes
+import re
 from pathlib import Path
 import secrets
 import threading
@@ -12,6 +13,8 @@ from urllib.parse import urlparse
 from article_store import ArticleStore
 from score_metrics import summarize
 from scite_metrics import scite_indicator
+from domain_scoring import aggregate, RUBRIC as AREA_RUBRIC, WEIGHTS, SCORING_VERSION
+from research_profiles import format_profile, revision
 from score_articles import evaluate, load_profiles, readiness, MIN_CONFIDENCE, MIN_CONTEXT
 
 ROOT = Path(__file__).resolve().parent
@@ -29,7 +32,7 @@ class Application:
         store = ArticleStore(self.db)
         try:
             profiles = load_profiles(store, self.prompts)
-            by_version = {p["version"]: p["name"] for p in profiles}
+            current = {p['name']:p['version'] for p in profiles}
             articles = store.all_articles()
             by_id = {a["arxiv_id"]: a for a in articles}
             for article in articles:
@@ -45,27 +48,47 @@ class Application:
                 article["scores"] = {p["name"]: None for p in profiles}
                 article["evaluations"] = {p["name"]: None for p in profiles}
                 article["history"] = []
-            for row in store.connection.execute("""SELECT e.*, p.profile_name,
+            rows = store.connection.execute("""SELECT e.*, p.profile_name, p.version_number,
                 r.input_tokens AS request_input_tokens, r.model FROM evaluations e
-                JOIN project_versions p ON p.version = e.project_version
-                LEFT JOIN model_requests r ON r.id = e.request_id ORDER BY e.evaluated_at DESC"""):
-                article = by_id[row["arxiv_id"]]
-                if row["project_version"] in by_version:
-                    article["scores"][by_version[row["project_version"]]] = row["score"]
-                    article["evaluations"][by_version[row["project_version"]]] = {
-                        "score": row["score"], "confidence": row["confidence"], "context": row["context"],
-                        "input_tokens": row["request_input_tokens"], "model": row["model"],
-                        "probabilities": json.loads(row["probabilities"]) if row["probabilities"] else None}
-                    evaluation = article["evaluations"][by_version[row["project_version"]]]
-                    evaluation.update(summarize(evaluation["score"], evaluation["probabilities"]))
-                article["history"].append({"person": row["profile_name"], "score": row["score"],
-                    "confidence": row["confidence"], "context": row["context"],
-                    "input_tokens": row["request_input_tokens"], "model": row["model"],
-                    "version": row["project_version"], "date": row["evaluated_at"]})
+                JOIN project_versions p ON p.version=e.project_version
+                LEFT JOIN model_requests r ON r.id=e.request_id
+                ORDER BY e.evaluated_at DESC, p.version_number DESC""").fetchall()
+            for row in rows:
+                article, name = by_id[row['arxiv_id']], row['profile_name']
+                evaluation = dict(score=row['score'], confidence=row['confidence'], context=row['context'],
+                                  input_tokens=row['request_input_tokens'], model=row['model'],
+                                  probabilities=json.loads(row['probabilities']) if row['probabilities'] else None,
+                                  version=row['project_version'], version_number=row['version_number'],
+                                  date=row['evaluated_at'], scoring_version=row['scoring_version'],
+                                  outdated=row['project_version']!=current.get(name))
+                if row['domains']:
+                    domains = json.loads(row['domains'])
+                    evaluation.update(aggregate(domains))
+                    evaluation['scoring_version'] = row['scoring_version']
+                else:
+                    evaluation.update(summarize(evaluation['score'],evaluation['probabilities']))
+                article['history'].append(dict(evaluation, person=name))
+                previous = article['evaluations'].get(name)
+                if name in current and (previous is None or (previous['outdated'] and not evaluation['outdated'])):
+                    article['evaluations'][name] = evaluation
+                    article['scores'][name] = evaluation['score']
             with self.lock:
                 job = dict(self.job)
             return {"profiles": profiles, "articles": articles, "job": job, "lists": store.paper_lists(),
+                    "area_rubric": AREA_RUBRIC, "area_weights": WEIGHTS, "scoring_version": SCORING_VERSION,
                     "model_error": readiness(), "min_confidence": MIN_CONFIDENCE, "min_context": MIN_CONTEXT}
+        finally:
+            store.close()
+
+    def save_profile(self, body):
+        text = format_profile(body.get('domains'))
+        expected = body.get('expected_revision')
+        if expected is not None and not isinstance(expected,str):
+            raise ValueError('Invalid profile revision.')
+        store = ArticleStore(self.db)
+        try:
+            version = store.register_description(body.get('name'),text,expected_revision=expected)
+            return {'name':body['name'],'description':text,'revision':version}
         finally:
             store.close()
 
@@ -84,6 +107,9 @@ class Application:
             if set(persons) - available.keys():
                 raise ValueError("A selected person no longer exists.")
             profiles = [available[p] for p in dict.fromkeys(persons)]
+            for profile in profiles:
+                if profile['error']:
+                    raise ValueError(f"Invalid profile {profile['name']}: {profile['error']}")
             articles = [store.get(uid) for uid in dict.fromkeys(ids)]
             if any(a is None for a in articles):
                 raise ValueError("A selected paper does not exist.")
@@ -114,6 +140,7 @@ class Application:
         return {"ok": True}
 
     def worker(self, articles, profiles, force):
+        store = None
         try:
             store = ArticleStore(self.db)
             def progress(done, total, scores, tokens):
@@ -126,6 +153,9 @@ class Application:
             with self.lock:
                 self.job.update(status="error", message=(str(exc) if isinstance(exc, ValueError)
                     else f"API failure: {type(exc).__name__}. Previously saved results are preserved."))
+        finally:
+            if store:
+                store.close()
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -156,7 +186,7 @@ class Handler(BaseHTTPRequestHandler):
                 if not asset.is_relative_to(root) or not asset.is_file():
                     return self.send(404, {"error": "Not found."})
                 return self.send(200, asset.read_bytes(), mimetypes.guess_type(str(asset))[0] or "application/octet-stream")
-            if path in ("/app.js", "/style.css", "/rich-text.js"):
+            if path in ("/app.js", "/style.css", "/rich-text.js", "/profile-editor.js"):
                 mime = "text/javascript" if path.endswith("js") else "text/css"
                 return self.send(200, (ROOT / "web" / path[1:]).read_bytes(), mime + "; charset=utf-8")
             if path == "/api/data":
@@ -175,6 +205,8 @@ class Handler(BaseHTTPRequestHandler):
             body = json.loads(self.rfile.read(size))
             if not isinstance(body, dict):
                 raise ValueError("Invalid request.")
+            if self.path == "/api/profiles":
+                return self.send(200, self.server.app.save_profile(body))
             if self.path == "/api/review":
                 return self.send(200, self.server.app.prepare(body))
             if self.path == "/api/run":
