@@ -19,13 +19,13 @@ class PaperListTests(unittest.TestCase):
             self.assertEqual(len(other.paper_lists()), 2)
         finally:
             other.close()
-        snapshot = Application(self.db, self.prompts).snapshot()
+        snapshot = Application(self.db).snapshot()
         self.assertEqual(set(snapshot['articles'][0]['list_ids']), {first, second})
         self.assertEqual(self.store.edit_list('remove', ids, first)['changed'], 1)
         self.assertIsNotNone(self.store.get(ids[0]))
-        snapshot = Application(self.db, self.prompts).snapshot()
+        snapshot = Application(self.db).snapshot()
         self.assertEqual(snapshot['articles'][0]['list_ids'], [second])
-        self.assertEqual(next(l for l in snapshot['lists'] if l['id'] == first)['count'], 0)
+        self.assertNotIn(first,[l['id'] for l in snapshot['lists']])
 
     def test_invalid_selection_does_not_create_or_partially_fill_a_list(self):
         with self.assertRaises(ValueError):

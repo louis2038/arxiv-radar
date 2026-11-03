@@ -101,7 +101,7 @@ function selection(){
 }
 function detail(uid){
  const a=data.articles.find(a=>a.arxiv_id===uid);
- $('detail-content').innerHTML=`<h2>${richText(a.title,true)}</h2><p>${escape(a.authors.join(', '))}</p><p>${escape(a.date)} · ${a.categories.map(escape).join(', ')} · <a href="https://arxiv.org/abs/${escape(uid)}" target="_blank" rel="noopener">arXiv ${escape(uid)}</a></p><div class="abstract rich-text">${richText(a.abstract)}</div><h3>Version history</h3>${a.history.length?`<table><tr><th>Person</th><th>Score / 100</th><th>Confidence</th><th>Context</th><th>Profile version</th><th>Evaluated (UTC)</th></tr>${a.history.map(h=>`<tr><td>${escape(h.person)}</td><td>${fmt(h.score)}</td><td>${fixed(h.confidence)}</td><td>${fixed(h.context)}</td><td><button class="text-button" data-view-profile="${escape(h.version)}">v${escape(h.version_number)}${h.outdated?' (previous)':''}</button></td><td>${escape(h.date)}</td></tr>`).join('')}</table>`:'<p>No evaluations saved.</p>'}`;
+ $('detail-content').innerHTML=`<h2>${richText(a.title,true)}</h2><p>${escape(a.authors.join(', '))}</p><p>${escape(a.date)} · ${a.categories.map(escape).join(', ')} · <a href="https://arxiv.org/abs/${escape(uid)}" target="_blank" rel="noopener">arXiv ${escape(uid)}</a></p><aside class="scite-reminder"><strong>Don’t forget to Scite!</strong> <a href="https://scirate.com/arxiv/${escape(uid)}" target="_blank" rel="noopener">View this paper on SciRate ↗</a></aside><div class="abstract rich-text">${richText(a.abstract)}</div><h3>Version history</h3>${a.history.length?`<table><tr><th>Person</th><th>Score / 100</th><th>Confidence</th><th>Context</th><th>Profile version</th><th>Evaluated (UTC)</th></tr>${a.history.map(h=>`<tr><td>${escape(h.person)}</td><td>${fmt(h.score)}</td><td>${fixed(h.confidence)}</td><td>${fixed(h.context)}</td><td><button class="text-button" data-view-profile="${escape(h.version)}">v${escape(h.version_number)}${h.outdated?' (previous)':''}</button></td><td>${escape(h.date)}</td></tr>`).join('')}</table>`:'<p>No evaluations saved.</p>'}`;
  bindProfileLinks();$('detail').showModal();
 }
 async function refresh(){
@@ -112,6 +112,10 @@ async function refresh(){
   const ids=new Set(data.articles.map(a=>a.arxiv_id));selected=new Set([...selected].filter(uid=>ids.has(uid)));
   const old=$('category').value,categories=[...new Set(data.articles.flatMap(a=>a.categories))].sort();
   $('category').innerHTML='<option value="">All</option>'+categories.map(c=>`<option value="${escape(c)}">${escape(c)}</option>`).join('');$('category').value=categories.includes(old)?old:'';
+  if(!settingsDirty){
+   data.area_weights.forEach((w,i)=>$('weight-'+i).value=w);
+   $('threshold-context').value=data.min_context;$('threshold-confidence').value=data.min_confidence;
+  }
   profiles();lists();syncEditorOptions();render();
   if(!data.model_error && data.job.status!=='idle')notice(`${data.job.message} ${data.job.done}/${data.job.total} papers · ${data.job.scores} evaluations saved. Input tokens: ${data.job.input_tokens ?? 'unavailable'}.`,data.job.status==='error');
   if(data.job.status==='running'&&!polling){polling=true;setTimeout(async()=>{polling=false;await refresh();},2000);}
@@ -144,9 +148,15 @@ $('confirm-run').onclick=async()=>{
  catch(e){$('review').close();notice(e.message,true);}
  finally{$('confirm-run').disabled=false;}
 };
+function areaCalculation(domain){
+ const probabilities=data.area_weights.map((_,i)=>domain.probabilities[i]??0);
+ const terms=data.area_weights.map((points,i)=>`${probabilities[i]} × ${points}`).join(' + ');
+ const total=probabilities.reduce((sum,p)=>sum+p,0);
+ return Math.abs(total-1)<1e-12 ? terms : `(${terms}) / ${Number(total.toPrecision(12))}`;
+}
 function more(uid,person){
  const a=data.articles.find(a=>a.arxiv_id===uid),e=a.evaluations[person];
- $('detail-content').innerHTML=`<h2>${escape(person)} · ${richText(a.title,true)}</h2><p>Score: ${fmt(e.score)} / 100 · Best area: ${escape(e.winning_domain??'—')}<br>Profile: <button class="text-button" data-view-profile="${escape(e.version)}">v${escape(e.version_number)}${e.outdated?' · Previous profile version':''}</button><br>Model: ${escape(e.model??'unavailable')} · Input tokens (whole request): ${e.input_tokens??'unavailable'}</p>`+(e.domains??[]).map(d=>`<details class="domain-result" ${d.id===e.winning_domain?'open':''}><summary>Area ${escape(d.id)} · ${fmt(d.score)} / 100 ${d.id===e.winning_domain?'· highest score':''}</summary><div class="rich-text">${richText(d.description)}</div><ul>${d.questions.map(q=>`<li><strong>${escape(q.id)}</strong> ${richText(q.text,true)}</li>`).join('')}</ul><p>Score: ${fmt(d.score)} ± ${fmt(d.uncertainty)}<br>Confidence: ${fixed(d.confidence)} · Sufficient context: ${fixed(d.context)}<br>Raw Jev score: ${fixed(d.raw_score)} / 3</p><table><tr><th>Level</th><th>Weight</th><th>Probability</th></tr>${data.area_rubric.map((label,i)=>`<tr><td>${escape(label)}</td><td>${data.area_weights[i]}</td><td>${fixed(d.probabilities[i]??0)}</td></tr>`).join('')}</table><p>s1: ${fixed(d.s1)} · s2: ${fixed(d.s2)} · s3: ${fixed(d.s3)}</p></details>`).join('')+`<details><summary>Raw values</summary><pre class="description">${escape(JSON.stringify(e,null,2))}</pre></details>`;
+ $('detail-content').innerHTML=`<h2>${escape(person)} · ${richText(a.title,true)}</h2><p>Score: ${fmt(e.score)} / 100 · Best area: ${escape(e.winning_domain??'—')}<br>Profile: <button class="text-button" data-view-profile="${escape(e.version)}">v${escape(e.version_number)}${e.outdated?' · Previous profile version':''}</button><br>Model: ${escape(e.model??'unavailable')} · Input tokens (whole request): ${e.input_tokens??'unavailable'}</p>`+(e.domains??[]).map(d=>`<details class="domain-result" ${d.id===e.winning_domain?'open':''}><summary>Area ${escape(d.id)} · ${fmt(d.score)} / 100 ${d.id===e.winning_domain?'· highest score':''}</summary><div class="rich-text">${richText(d.description)}</div><ul>${d.questions.map(q=>`<li><strong>${escape(q.id)}</strong> ${richText(q.text,true)}</li>`).join('')}</ul><p>Score: ${fmt(d.score)} ± ${fmt(d.uncertainty)}<br>Confidence: ${fixed(d.confidence)}<br>Raw Jev score: ${fixed(d.raw_score)} / 3</p><table><tr><th>Relevance level</th><th>Jev probability</th></tr>${data.area_rubric.map((label,i)=>`<tr><td>${escape(label)}</td><td>${escape(d.probabilities[i]??0)}</td></tr>`).join('')}</table><p><strong>Area score:</strong> ${areaCalculation(d)} = ${fmt(d.score)} / 100</p><p>Jev estimates a ${Math.round(100*d.s1)}% chance of a link to this area, a ${Math.round(100*d.s2)}% chance of a link to a listed question, and a ${Math.round(100*d.s3)}% chance of a direct answer to at least part of one.</p><p><strong>Context question</strong><br>${escape(e.context_question??'Original question unavailable.')}<br>Jev’s probability of “yes”: ${Math.round(100*d.context)}%</p></details>`).join('')+`<details><summary>Raw values</summary><pre class="description">${escape(JSON.stringify(e,null,2))}</pre></details>`;
  bindProfileLinks();$('detail').showModal();
 }
 function bindProfileLinks(){
@@ -187,6 +197,15 @@ $('remove-list').onclick=async()=>{
   const result=await api('/api/lists',{action:'remove',list_id,ids});
   ids.forEach(id=>selected.delete(id));await refresh();notice(`${result.changed} paper${result.changed===1?'':'s'} removed from list.`);
  }catch(e){notice(e.message,true);selection();}
+};
+let settingsDirty=false;
+$('settings-form').oninput=()=>{settingsDirty=true;};
+$('settings-form').onsubmit=async event=>{
+ event.preventDefault();
+ try{
+  await api('/api/settings',{area_weights:[0,1,2,3].map(i=>Number($('weight-'+i).value)),min_context:Number($('threshold-context').value),min_confidence:Number($('threshold-confidence').value)});
+  settingsDirty=false;await refresh();$('settings-status').textContent='Settings saved.';
+ }catch(e){$('settings-status').textContent=e.message;}
 };
 initProfileEditor();
 refresh();

@@ -215,8 +215,7 @@ class SeleniumBaseFetcher:
             "brave-browser", "google-chrome", "chromium", "chromium-browser"
         ) if (path := shutil.which(name))), None)
         options = {"headless": False, "user_data_dir": str(profile.resolve())}
-        if executable:
-            options["browser_executable_path"] = executable
+        options["browser_executable_path"] = executable or "_cft_"
         try:
             self.browser = sb_cdp.Chrome(**options)
         except Exception as exc:

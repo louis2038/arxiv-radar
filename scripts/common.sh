@@ -1,10 +1,10 @@
 # Shared runtime selection. Source from a launcher after changing to PROJECT_DIR.
 if [[ -n "${VEILLE_PYTHON:-}" ]]; then
   PYTHON_COMMAND="$VEILLE_PYTHON"
-elif [[ -x "$PROJECT_DIR/.venv-seleniumbase/bin/python" ]]; then
-  PYTHON_COMMAND="$PROJECT_DIR/.venv-seleniumbase/bin/python"
 elif [[ -x "$PROJECT_DIR/.venv/bin/python" ]]; then
   PYTHON_COMMAND="$PROJECT_DIR/.venv/bin/python"
+elif [[ -x "$PROJECT_DIR/.venv-seleniumbase/bin/python" ]]; then
+  PYTHON_COMMAND="$PROJECT_DIR/.venv-seleniumbase/bin/python"
 else
   PYTHON_COMMAND="python3"
 fi

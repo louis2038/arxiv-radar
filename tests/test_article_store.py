@@ -43,7 +43,7 @@ class StoreTests(unittest.TestCase):
         cached = self.store.cached_fetch([ARTICLE['arxiv_id']], fetch)[ARTICLE['arxiv_id']]
         self.assertEqual(cached['scites'], 6)
         self.assertEqual(cached['scites_fetched_at'], '2026-10-16T12:00:00+00:00')
-        snapshot = Application(self.db, self.prompts).snapshot()['articles'][0]
+        snapshot = Application(self.db).snapshot()['articles'][0]
         self.assertEqual(snapshot['scites'], 6)
         self.assertEqual(snapshot['scores']['test'], 80)
         other = ArticleStore(self.db)
@@ -74,12 +74,12 @@ class StoreTests(unittest.TestCase):
             "model": "offline", "input_tokens": 321,
             "evaluations": [dict(version=self.version, score=80, confidence=.1, context=.1,
                                   probabilities={3: .8, 4: .2})]})
-        snapshot = Application(self.db, self.prompts).snapshot()
+        snapshot = Application(self.db).snapshot()
         self.assertNotIn("priority", snapshot["articles"][0]["evaluations"]["test"])
         self.assertNotIn("threshold", snapshot["profiles"][0])
 
     def test_review_does_not_send_and_confirmation_uses_frozen_profile(self):
-        app = Application(self.db, self.prompts)
+        app = Application(self.db)
         with patch("veille_ui.readiness", return_value=None), patch("veille_ui.threading.Thread") as thread:
             review = app.prepare({"persons": ["test"], "ids": [ARTICLE["arxiv_id"]]})
             thread.assert_not_called()
@@ -123,12 +123,12 @@ class StoreTests(unittest.TestCase):
 
     def test_snapshot_has_current_scores_and_old_history(self):
         self.store.save_scores(self.version, [dict(arxiv_id=ARTICLE["arxiv_id"], score=80)])
-        snapshot = Application(self.db, self.prompts).snapshot()
+        snapshot = Application(self.db).snapshot()
         self.assertEqual(snapshot["articles"][0]["scores"], {"test": 80})
         self.assertNotIn("threshold", snapshot["profiles"][0])
         self.profile.write_text("# A\nDifferent research\n## 1\nWhich Bell inequalities are useful?\n", encoding="utf-8")
         self.store.register_project(self.profile)
-        snapshot = Application(self.db, self.prompts).snapshot()
+        snapshot = Application(self.db).snapshot()
         self.assertEqual(snapshot["articles"][0]["scores"], {"test": 80})
         self.assertTrue(snapshot["articles"][0]["evaluations"]["test"]["outdated"])
         self.assertEqual(snapshot["articles"][0]["history"][0]["score"], 80)

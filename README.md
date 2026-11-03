@@ -7,14 +7,28 @@ L’interface locale permet de choisir les articles, lancer Jev et consulter les
 ## Installation
 
 ```bash
-python3 -m venv .venv
-.venv/bin/python -m pip install -r requirements.txt -r requirements-model.txt
+./install.sh
+# Sur une machine Linux neuve, installer aussi Chromium et Xvfb :
+./install.sh --system-deps
+# Moteur Playwright facultatif :
+./install.sh --playwright
+./install.sh --help
 ```
 
-Les lanceurs choisissent `VEILLE_PYTHON` si défini, puis `.venv-seleniumbase/`,
-`.venv/`, ou `python3`. L’environnement `.venv-seleniumbase/` est déjà installé
-sur cette machine. Ils fonctionnent depuis tout répertoire ; les chemins relatifs
-passés en argument sont résolus depuis le projet.
+Le script installe uv s'il manque, crée `.venv` avec Python 3.12 si nécessaire,
+installe les deux fichiers requirements, vérifie les dépendances et prépare un
+navigateur. Un environnement `.venv` existant est réutilisé. Sous Linux, Xvfb est
+requis par la collecte SeleniumBase ; `--system-deps` installe les paquets via
+apt-get, dnf ou pacman (avec sudo si nécessaire). Les paquets système peuvent
+nécessiter un accès administrateur. Un navigateur déjà installé est réutilisé,
+sinon Chrome for Testing est téléchargé par SeleniumBase. L'option Playwright
+installe aussi son propre Chromium. Sur une distribution non basée sur apt,
+ses éventuelles bibliothèques système doivent être installées séparément.
+
+Les lanceurs choisissent `VEILLE_PYTHON` si défini, puis `.venv/`, l'ancien
+`.venv-seleniumbase/`, ou `python3`. Ils fonctionnent depuis tout répertoire ;
+les chemins relatifs passés en argument sont résolus depuis le projet.
+Le script crée `.env` depuis `.env.example` uniquement s'il n'existe pas.
 
 Copier `.env.example` vers `.env` si ce fichier n’existe pas, puis renseigner
 `TYPESAFE_API_KEY` localement. Le fichier est ignoré par Git. Les variables du
@@ -87,7 +101,7 @@ les délais, les autres moteurs et la connexion CDP.
 ```
 
 Ouvrir <http://127.0.0.1:8765> ou le port choisi. Arrêt avec Ctrl+C.
-`--db` et `--prompts` permettent de choisir d’autres chemins.
+`--db` permet de choisir une autre base SQLite.
 
 Les profils sont enregistrés dans **SQLite**, avec toutes leurs versions. En haut
 le panneau **Research profiles** permet de choisir une personne ou de la créer,
@@ -116,10 +130,7 @@ Première question du domaine B.
 
 Les descriptions et questions destinées au modèle sont à écrire en anglais.
 Markdown et LaTeX sont acceptés dans les champs. Le programme valide le format.
-Les fichiers `prompts/*.md` servent uniquement à l'import initial d'une base.
-Après cet import, modifier un fichier ne remplace pas le profil SQLite. L'outil
-`article_store.py register-project --project fichier.md` permet un import
-explicite si nécessaire. L'éditeur propose aussi **Download Markdown**.
+Créer les profils dans l’interface ou importer un fichier avec `article_store.py register-project --project fichier.md`. L'éditeur propose aussi **Download Markdown**.
 
 L'interface est en anglais. Choisir les personnes, filtrer les papiers puis les
 sélectionner. **Review evaluation** prépare les descriptions exactes et
@@ -207,7 +218,6 @@ domain_scoring.py        Échelle par domaine, pondération et version de calcul
 research_profiles.py     Validation et format Markdown des profils
 score_metrics.py         Lecture des anciennes échelles
 veille_ui.py / web/      Serveur local et interface
-prompts/                Profils pour import initial ou explicite
 scripts/                Choix de l’environnement Python
 tests/                 Tests locaux sans API payante
 tools/                 Diagnostic SeleniumBase
@@ -236,9 +246,9 @@ Outils complémentaires :
 # Import idempotent d’un ancien export
 .venv-seleniumbase/bin/python article_store.py import-json articles.json
 # Exporter les évaluations d’un profil
-.venv-seleniumbase/bin/python article_store.py export --project prompts/test.md --output notes.json
+.venv-seleniumbase/bin/python article_store.py export --project mon-profil.md --output notes.json
 # Exporter les articles à évaluer ou à compléter
-.venv-seleniumbase/bin/python article_store.py pending --project prompts/test.md --output pending.json
+.venv-seleniumbase/bin/python article_store.py pending --project mon-profil.md --output pending.json
 # Évaluer des IDs déjà en base ; --force pour relancer
 .venv-seleniumbase/bin/python score_articles.py --persons test --ids 1706.03762
 ```

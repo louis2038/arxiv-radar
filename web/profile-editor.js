@@ -32,10 +32,17 @@ function loadEditor(name){
  $('editor-history-preview').innerHTML=profile?richText(profile.description):'';
  $('editor-body').hidden=false;$('editor-name').value=name;$('editor-name').readOnly=!!profile;
  $('editor-status').textContent=profile?.error?`Saved file has invalid formatting: ${profile.error}. Its contents will be backed up when repaired.`:'';
- $('editor-discard').disabled=!profile;renderEditor();
+ $('editor-delete').hidden=!profile;$('editor-discard').disabled=!profile;renderEditor();
  if(profile?.error){$('editor-source').textContent=profile.description;$('editor-preview').innerHTML=richText(profile.description);}
 }
 function initProfileEditor(){
+ $('editor-delete').onclick=async()=>{
+  if(!confirm(`Delete ${editorLoadedName}, their saved profiles and all their evaluations?`))return;
+  try{
+   await api('/api/delete-person',{name:editorLoadedName,version:editorRevision});
+   editorDirty=false;editorLoadedName='';$('editor-body').hidden=true;await refresh();notice('Person deleted.');
+  }catch(e){$('editor-status').textContent=e.message;}
+ };
  $('editor-download').onclick=()=>{
   const url=URL.createObjectURL(new Blob([editorMarkdown()],{type:'text/markdown;charset=utf-8'}));
   const link=document.createElement('a');link.href=url;link.download=($('editor-name').value.trim()||'profile')+'.md';link.click();URL.revokeObjectURL(url);

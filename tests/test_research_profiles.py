@@ -45,7 +45,7 @@ class VersionedProfileTests(unittest.TestCase):
     def test_sqlite_versions_keep_old_scores_and_exact_prompts(self):
         self.store.save_evaluations(fixtures.ARTICLE['arxiv_id'],dict(model='offline',input_tokens=12,
                                          evaluations=[result_entry(self.version,{3:1.})]))
-        app=Application(self.db,self.prompts)
+        app=Application(self.db)
         saved=app.save_profile(dict(name='test',expected_revision=self.version,
                                    domains=[dict(description='New research',questions=['A new question?'])]))
         with patch('score_articles.readiness',return_value=None):
@@ -65,11 +65,11 @@ class VersionedProfileTests(unittest.TestCase):
             app.save_profile(dict(name='test',expected_revision=self.version,domains=[dict(description='Conflict',questions=['Question?'])]))
 
     def test_files_are_only_initial_imports_and_people_are_independent(self):
-        load_profiles(self.store,self.prompts)
+        load_profiles(self.store)
         self.profile.write_text('# A\nOverwritten file\n## 1\nDifferent question?\n')
-        app=Application(self.db,self.prompts)
+        app=Application(self.db)
         app.save_profile(dict(name='second',expected_revision=None,domains=[dict(description='A second person',questions=['Question?'])]))
-        profiles=load_profiles(self.store,self.prompts)
+        profiles=load_profiles(self.store)
         self.assertEqual(next(p for p in profiles if p['name']=='test')['description'],fixtures.PROFILE)
         self.assertEqual(next(p for p in profiles if p['name']=='second')['version_number'],1)
         self.assertEqual(self.store.connection.execute('select count(*) from scoring_specs where version=?',(SCORING_VERSION,)).fetchone()[0],1)
@@ -78,7 +78,7 @@ class VersionedProfileTests(unittest.TestCase):
         self.store.save_evaluations(fixtures.ARTICLE['arxiv_id'],dict(model='offline',input_tokens=1,evaluations=[result_entry(self.version)]))
         new=self.store.register_description('test','# A\nNew context\n## 1\nNew question?\n')
         self.store.save_evaluations(fixtures.ARTICLE['arxiv_id'],dict(model='offline',input_tokens=1,evaluations=[result_entry(new,{3:1.})]))
-        snapshot=Application(self.db,self.prompts).snapshot()
+        snapshot=Application(self.db).snapshot()
         self.assertEqual(len(snapshot['articles'][0]['history']),2)
         e=snapshot['articles'][0]['evaluations']['test']
         self.assertFalse(e['outdated']);self.assertEqual(e['score'],100)

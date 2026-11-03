@@ -9,14 +9,6 @@ from article_store import ArticleStore
 from research_profiles import parse_profile, revision
 from domain_scoring import RUBRIC as AREA_RUBRIC, QUESTION, CONTEXT_QUESTION, CONTEXT_CRITERIA, SCORING_VERSION, metric, aggregate
 
-# Cinq niveaux descriptifs : Jev retourne une position de 0 à 4.
-RUBRIC = [
-    "The paper studies a different scientific problem with no identifiable connection to the research profile.",
-    "The paper shares a broad research area, but its contribution does not address the profile's research questions.",
-    "The paper presents a method or result that could be applied indirectly to a research question in the profile.",
-    "The paper's main contribution directly addresses a research question in the profile.",
-    "The paper's main contribution addresses the central research problem described in the profile.",
-]
 MIN_CONFIDENCE = 0.5
 MIN_CONTEXT = 0.7
 
@@ -35,8 +27,7 @@ def load_environment():
                 os.environ.setdefault(key.strip(), value.strip().strip("\"'"))
 
 
-def load_profiles(store, directory):
-    store.import_profiles_once(directory)
+def load_profiles(store):
     profiles = []
     for row in store.profiles():
         # A rubric change gets an immutable version too, without calling the API.
@@ -121,14 +112,13 @@ def evaluate(store, articles, profiles, force=False, progress=None):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--db", type=Path, default=Path("articles.sqlite3"))
-    parser.add_argument("--prompts", type=Path, default=Path("prompts"))
     parser.add_argument("--persons", nargs="+", required=True)
     parser.add_argument("--ids", nargs="+", required=True)
     parser.add_argument("--force", action="store_true", help="Recalculer les scores déjà présents.")
     args = parser.parse_args()
     store = ArticleStore(args.db)
     try:
-        available = {p["name"]: p for p in load_profiles(store, args.prompts)}
+        available = {p["name"]: p for p in load_profiles(store)}
         if set(args.persons) - available.keys():
             raise ValueError("Profil inconnu.")
         articles = [store.get(uid) for uid in dict.fromkeys(args.ids)]

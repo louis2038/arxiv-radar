@@ -13,7 +13,7 @@ from urllib.parse import urlparse
 from article_store import ArticleStore
 from score_metrics import summarize
 from scite_metrics import scite_indicator
-from domain_scoring import aggregate, RUBRIC as AREA_RUBRIC, WEIGHTS, SCORING_VERSION
+from domain_scoring import metric, aggregate, RUBRIC as AREA_RUBRIC, WEIGHTS, SCORING_VERSION
 from research_profiles import format_profile, revision
 from score_articles import evaluate, load_profiles, readiness, MIN_CONFIDENCE, MIN_CONTEXT
 
@@ -21,8 +21,8 @@ ROOT = Path(__file__).resolve().parent
 
 
 class Application:
-    def __init__(self, db, prompts):
-        self.db, self.prompts = db, prompts
+    def __init__(self, db):
+        self.db = db
         self.token = secrets.token_urlsafe(32)
         self.lock = threading.Lock()
         self.reviews = {}
@@ -31,7 +31,8 @@ class Application:
     def snapshot(self):
         store = ArticleStore(self.db)
         try:
-            profiles = load_profiles(store, self.prompts)
+            settings = store.display_settings()
+            profiles = load_profiles(store)
             current = {p['name']:p['version'] for p in profiles}
             articles = store.all_articles()
             by_id = {a["arxiv_id"]: a for a in articles}
@@ -48,6 +49,8 @@ class Application:
                 article["scores"] = {p["name"]: None for p in profiles}
                 article["evaluations"] = {p["name"]: None for p in profiles}
                 article["history"] = []
+            context_questions = {r['version']: json.loads(r['definition']).get('context_question')
+                                 for r in store.connection.execute('SELECT version, definition FROM scoring_specs')}
             rows = store.connection.execute("""SELECT e.*, p.profile_name, p.version_number,
                 r.input_tokens AS request_input_tokens, r.model FROM evaluations e
                 JOIN project_versions p ON p.version=e.project_version
@@ -63,8 +66,11 @@ class Application:
                                   outdated=row['project_version']!=current.get(name))
                 if row['domains']:
                     domains = json.loads(row['domains'])
+                    for domain in domains:
+                        domain.update(metric(domain['probabilities'],settings['area_weights']))
                     evaluation.update(aggregate(domains))
                     evaluation['scoring_version'] = row['scoring_version']
+                    evaluation['context_question'] = context_questions.get(row['scoring_version'])
                 else:
                     evaluation.update(summarize(evaluation['score'],evaluation['probabilities']))
                 article['history'].append(dict(evaluation, person=name))
@@ -75,8 +81,8 @@ class Application:
             with self.lock:
                 job = dict(self.job)
             return {"profiles": profiles, "articles": articles, "job": job, "lists": store.paper_lists(),
-                    "area_rubric": AREA_RUBRIC, "area_weights": WEIGHTS, "scoring_version": SCORING_VERSION,
-                    "model_error": readiness(), "min_confidence": MIN_CONFIDENCE, "min_context": MIN_CONTEXT}
+                    "area_rubric": AREA_RUBRIC, **settings, "scoring_version": SCORING_VERSION,
+                    "model_error": readiness()}
         finally:
             store.close()
 
@@ -103,7 +109,7 @@ class Application:
             raise ValueError("Invalid rerun option.")
         store = ArticleStore(self.db)
         try:
-            available = {p["name"]: p for p in load_profiles(store, self.prompts)}
+            available = {p["name"]: p for p in load_profiles(store)}
             if set(persons) - available.keys():
                 raise ValueError("A selected person no longer exists.")
             profiles = [available[p] for p in dict.fromkeys(persons)]
@@ -205,6 +211,20 @@ class Handler(BaseHTTPRequestHandler):
             body = json.loads(self.rfile.read(size))
             if not isinstance(body, dict):
                 raise ValueError("Invalid request.")
+            if self.path in ("/api/settings","/api/delete-person"):
+                store = ArticleStore(self.server.app.db)
+                try:
+                    if self.path == "/api/settings":
+                        store.save_display_settings(body)
+                    else:
+                        with self.server.app.lock:
+                            if self.server.app.job['status']=='running':
+                                raise ValueError('Wait for the current evaluation to finish.')
+                            store.delete_person(body['name'],body['version'])
+                            self.server.app.reviews.clear()
+                    return self.send(200, {'ok':True})
+                finally:
+                    store.close()
             if self.path == "/api/profiles":
                 return self.send(200, self.server.app.save_profile(body))
             if self.path == "/api/review":
@@ -233,20 +253,19 @@ def main():
         epilog="""Examples:
   ./ui.sh
   ./ui.sh --port 8767
-  python veille_ui.py --db articles.sqlite3 --prompts prompts --port 8767
+  python veille_ui.py --db articles.sqlite3 --port 8767
 
 Open http://127.0.0.1:8765 (or your chosen port). Stop with Ctrl+C.
 To evaluate papers, install requirements-model.txt, set TYPESAFE_API_KEY in
-.env, and add one English Markdown profile per person to prompts/.
+.env, and create research profiles in the interface.
 Select people and papers, then Review evaluation -> Confirm and send.
 Input tokens are reported after each API call. Use collect.sh to collect papers.
 """)
     parser.add_argument("--db", type=Path, default=ROOT / "articles.sqlite3", help="SQLite database (default: articles.sqlite3).")
-    parser.add_argument("--prompts", type=Path, default=ROOT / "prompts", help="Markdown research profiles (default: prompts/).")
     parser.add_argument("--port", type=int, default=8765, help="Local HTTP port (default: 8765).")
     args = parser.parse_args()
     server = ThreadingHTTPServer(("127.0.0.1", args.port), Handler)
-    server.app = Application(args.db, args.prompts)
+    server.app = Application(args.db)
     print(f"Interface : http://127.0.0.1:{server.server_port}", flush=True)
     try:
         server.serve_forever()

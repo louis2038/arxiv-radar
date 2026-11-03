@@ -121,10 +121,36 @@ class ArticleStore:
     def close(self):
         self.connection.close()
 
+    def display_settings(self):
+        row = self.connection.execute("SELECT value FROM app_settings WHERE key='display'").fetchone()
+        return json.loads(row[0]) if row else dict(area_weights=[0,10,50,100],min_context=.7,min_confidence=.5)
+
+    def save_display_settings(self, body):
+        def valid(value, maximum):
+            return type(value) in (int,float) and 0 <= value <= maximum
+        weights = body.get('area_weights')
+        if not isinstance(weights,list) or len(weights)!=4 or not all(valid(w,100) for w in weights) or weights!=sorted(weights):
+            raise ValueError('Use four ascending level weights between 0 and 100.')
+        settings = dict(area_weights=weights)
+        for key in ('min_context','min_confidence'):
+            if not valid(body.get(key),1):
+                raise ValueError('Thresholds must be between 0 and 1.')
+            settings[key]=body[key]
+        with self.connection:
+            self.connection.execute("INSERT OR REPLACE INTO app_settings VALUES ('display',?)",(json.dumps(settings),))
+
+    def delete_person(self,name,version):
+        with self.connection:
+            removed = self.connection.execute('DELETE FROM profiles WHERE name=? AND current_version=?',(name,version))
+            if not removed.rowcount:
+                raise ValueError('Profile changed or no longer exists. Reload first.')
+            self.connection.execute('DELETE FROM evaluations WHERE project_version IN (SELECT version FROM project_versions WHERE profile_name=?)',(name,))
+            self.connection.execute('DELETE FROM project_versions WHERE profile_name=?',(name,))
+
     def paper_lists(self):
         return [dict(row) for row in self.connection.execute("""SELECT l.id, l.name,
             count(i.arxiv_id) AS count FROM paper_lists l LEFT JOIN paper_list_items i
-            ON i.list_id = l.id GROUP BY l.id ORDER BY l.name_key""")]
+            ON i.list_id = l.id GROUP BY l.id HAVING count(i.arxiv_id)>0 ORDER BY l.name_key""")]
 
     def edit_list(self, action, ids, list_id=None, name=None):
         if action not in ("create", "add", "remove"):
@@ -158,6 +184,8 @@ class ArticleStore:
                     self.connection.executemany("INSERT OR IGNORE INTO paper_list_items (list_id, arxiv_id) VALUES (?, ?)",
                                                 [(list_id, uid) for uid in ids])
                 changed = self.connection.total_changes - before
+                if action == 'remove':
+                    self.connection.execute('DELETE FROM paper_lists WHERE id=? AND NOT EXISTS (SELECT 1 FROM paper_list_items WHERE list_id=?)',(list_id,list_id))
         except sqlite3.IntegrityError as exc:
             raise ValueError("A list with this name already exists.") from exc
         return {"list_id": list_id, "changed": changed}
@@ -263,15 +291,6 @@ class ArticleStore:
             self.connection.execute("""INSERT INTO profiles VALUES (?,?) ON CONFLICT(name)
                 DO UPDATE SET current_version=excluded.current_version""", (name,version))
         return version
-
-    def import_profiles_once(self, directory):
-        if self.connection.execute("SELECT 1 FROM app_settings WHERE key='profiles_imported'").fetchone():
-            return
-        for path in sorted(Path(directory).glob('*.md')):
-            if not self.connection.execute('SELECT 1 FROM profiles WHERE name=?',(path.stem,)).fetchone():
-                self.register_project(path)
-        with self.connection:
-            self.connection.execute("INSERT OR IGNORE INTO app_settings VALUES ('profiles_imported','1')")
 
     def profiles(self):
         return [dict(row) for row in self.connection.execute("""SELECT v.* FROM profiles p

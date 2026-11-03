@@ -21,7 +21,7 @@ SPEC = dict(format='areas-v1', rubric=RUBRIC, question=QUESTION, context_questio
 SCORING_VERSION = hashlib.sha256(json.dumps(SPEC, sort_keys=True).encode()).hexdigest()
 
 
-def metric(probabilities):
+def metric(probabilities, level_weights=WEIGHTS):
     if not isinstance(probabilities, dict) or not probabilities:
         raise ValueError('Missing area probabilities.')
     weights = {}
@@ -36,8 +36,8 @@ def metric(probabilities):
     if total <= 0 or abs(total-1) > len(weights)*.005+1e-12:
         raise ValueError(f'Invalid area probability total: {total:.6g}.')
     p = [weights.get(i,0)/total for i in range(4)]
-    mean = sum(v*w for v,w in zip(p,WEIGHTS))
-    spread = math.sqrt(sum(v*(w-mean)**2 for v,w in zip(p,WEIGHTS)))
+    mean = sum(v*w for v,w in zip(p,level_weights))
+    spread = math.sqrt(sum(v*(w-mean)**2 for v,w in zip(p,level_weights)))
     return dict(score=mean, mean=mean, uncertainty=spread, lower=max(0,mean-spread),
                 upper=min(100,mean+spread), s1=sum(p[1:]), s2=sum(p[2:]), s3=p[3])
 
