@@ -1,10 +1,23 @@
 """SQLite accounts and private server state, distinct from legacy local profiles."""
 
+import json
 from pathlib import Path
 import re
 import sqlite3
 
 from werkzeug.security import check_password_hash, generate_password_hash
+
+from article_store import ArticleStore
+from domain_scoring import RUBRIC, WEIGHTS
+from scite_metrics import scite_indicator
+
+
+class NotFound(ValueError):
+    pass
+
+
+class RevisionConflict(ValueError):
+    pass
 
 
 class ServerStore:
@@ -20,6 +33,40 @@ class ServerStore:
             password_hash TEXT NOT NULL,
             auth_revision INTEGER NOT NULL DEFAULT 1
         )''')
+
+    @classmethod
+    def initialize(cls, path: Path) -> None:
+        ArticleStore(path).close()
+        with cls(path) as store:
+            store.connection.executescript('''
+                CREATE TABLE IF NOT EXISTS axes (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    owner_id INTEGER NOT NULL REFERENCES accounts(id),
+                    name TEXT NOT NULL, name_key TEXT NOT NULL,
+                    UNIQUE(owner_id, name_key)
+                );
+                CREATE TABLE IF NOT EXISTS axis_versions (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    axis_id INTEGER NOT NULL REFERENCES axes(id) ON DELETE CASCADE,
+                    version_number INTEGER NOT NULL,
+                    context TEXT NOT NULL, questions TEXT NOT NULL,
+                    UNIQUE(axis_id, version_number)
+                );
+                CREATE TABLE IF NOT EXISTS account_lists (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    owner_id INTEGER NOT NULL REFERENCES accounts(id),
+                    name TEXT NOT NULL, name_key TEXT NOT NULL,
+                    UNIQUE(owner_id, name_key)
+                );
+                CREATE TABLE IF NOT EXISTS account_list_items (
+                    list_id INTEGER NOT NULL REFERENCES account_lists(id) ON DELETE CASCADE,
+                    arxiv_id TEXT NOT NULL REFERENCES articles(arxiv_id),
+                    PRIMARY KEY(list_id, arxiv_id)
+                );
+                CREATE TABLE IF NOT EXISTS account_settings (
+                    owner_id INTEGER PRIMARY KEY REFERENCES accounts(id), definition TEXT NOT NULL
+                );
+            ''')
 
     def __enter__(self):
         return self
@@ -71,3 +118,137 @@ class ServerStore:
     def session_valid(self, account_id: int, revision: int) -> bool:
         return self.connection.execute('SELECT 1 FROM accounts WHERE id = ? AND auth_revision = ?',
                                        (account_id, revision)).fetchone() is not None
+
+    @staticmethod
+    def _name(value: str) -> str:
+        if not isinstance(value, str) or not 1 <= len(value.strip()) <= 120:
+            raise ValueError('Use a name with 1–120 characters.')
+        return value.strip()
+
+    @staticmethod
+    def _id(value: int) -> int:
+        if type(value) is not int or not 0 < value <= 2**63 - 1:
+            raise ValueError('Invalid ID.')
+        return value
+
+    def _axis_row(self, owner_id: int, axis_id: int) -> sqlite3.Row:
+        axis = self.connection.execute('SELECT id, name FROM axes WHERE owner_id = ? AND id = ?',
+                                       (owner_id, self._id(axis_id))).fetchone()
+        if axis is None:
+            raise NotFound('Axis not found.')
+        return axis
+
+    def _with_versions(self, axis: sqlite3.Row) -> dict:
+        versions = [dict(row) for row in self.connection.execute('''SELECT id, version_number, context, questions
+            FROM axis_versions WHERE axis_id = ? ORDER BY version_number DESC''', (axis['id'],))]
+        for version in versions:
+            version['questions'] = json.loads(version['questions'])
+        current = versions[0]
+        return {**current, **dict(axis), 'version_id': current['id'], 'versions': versions}
+
+    def save_axis(self, owner_id: int, name: str, context: str, questions: list[str], *,
+                  axis_id: int | None = None, expected_version: int | None = None) -> dict:
+        name = self._name(name)
+        if not isinstance(context, str) or not context.strip():
+            raise ValueError('Research context is required.')
+        if not isinstance(questions, list) or not questions or not all(isinstance(q, str) and q.strip() for q in questions):
+            raise ValueError('At least one nonempty research question is required.')
+        context, questions = context.strip(), [q.strip() for q in questions]
+        try:
+            with self.connection:
+                self.connection.execute('BEGIN IMMEDIATE')
+                if axis_id is None:
+                    if expected_version is not None:
+                        raise ValueError('Unexpected version for a new axis.')
+                    axis_id = self.connection.execute('INSERT INTO axes(owner_id, name, name_key) VALUES (?, ?, ?)',
+                                                      (owner_id, name, name.casefold())).lastrowid
+                    number = 1
+                else:
+                    axis = self._with_versions(self._axis_row(owner_id, axis_id))
+                    if self._id(expected_version) != axis['version_id']:
+                        raise RevisionConflict('This axis has changed. Reload it before saving.')
+                    self.connection.execute('UPDATE axes SET name = ?, name_key = ? WHERE id = ? AND owner_id = ?',
+                                            (name, name.casefold(), axis_id, owner_id))
+                    if (context, questions) == (axis['context'], axis['questions']):
+                        return self._with_versions(self._axis_row(owner_id, axis_id))
+                    number = axis['version_number'] + 1
+                self.connection.execute('INSERT INTO axis_versions(axis_id, version_number, context, questions) VALUES (?, ?, ?, ?)',
+                                        (axis_id, number, context, json.dumps(questions)))
+                return self._with_versions(self._axis_row(owner_id, axis_id))
+        except sqlite3.IntegrityError as exc:
+            raise RevisionConflict('An axis with this name already exists.') from exc
+
+    def axes(self, owner_id: int) -> list[dict]:
+        return [self._with_versions(row) for row in self.connection.execute(
+            'SELECT id, name FROM axes WHERE owner_id = ? ORDER BY name_key', (owner_id,))]
+
+    def delete_axis(self, owner_id: int, axis_id: int, expected_version: int) -> None:
+        with self.connection:
+            self.connection.execute('BEGIN IMMEDIATE')
+            axis = self._with_versions(self._axis_row(owner_id, axis_id))
+            if self._id(expected_version) != axis['version_id']:
+                raise RevisionConflict('This axis has changed. Reload it before deleting.')
+            self.connection.execute('DELETE FROM axes WHERE owner_id = ? AND id = ?', (owner_id, axis_id))
+
+    def edit_list(self, owner_id: int, body: dict) -> dict:
+        action, ids, list_id = body.get('action'), body.get('ids'), body.get('list_id')
+        if action not in ('create', 'add', 'remove') or not isinstance(ids, list) or not 1 <= len(ids) <= 10000:
+            raise ValueError('Invalid list action or selection.')
+        ids = list(dict.fromkeys(ArticleStore.normalize_id(uid) for uid in ids))
+        with self.connection:
+            self.connection.execute('BEGIN IMMEDIATE')
+            if action == 'create':
+                name = self._name(body.get('name'))
+                try:
+                    list_id = self.connection.execute('''INSERT INTO account_lists(owner_id, name, name_key)
+                        VALUES (?, ?, ?)''', (owner_id, name, name.casefold())).lastrowid
+                except sqlite3.IntegrityError as exc:
+                    raise RevisionConflict('A list with this name already exists.') from exc
+            elif not self.connection.execute('SELECT 1 FROM account_lists WHERE owner_id = ? AND id = ?',
+                                             (owner_id, self._id(list_id))).fetchone():
+                raise NotFound('List not found.')
+            before = self.connection.total_changes
+            sql = ('DELETE FROM account_list_items WHERE list_id = ? AND arxiv_id = ?' if action == 'remove'
+                   else 'INSERT OR IGNORE INTO account_list_items(list_id, arxiv_id) VALUES (?, ?)')
+            try:
+                self.connection.executemany(sql, [(list_id, uid) for uid in ids])
+            except sqlite3.IntegrityError as exc:
+                raise NotFound('Article not found.') from exc
+            changed = self.connection.total_changes - before
+            self.connection.execute('''DELETE FROM account_lists WHERE id = ? AND owner_id = ?
+                AND NOT EXISTS (SELECT 1 FROM account_list_items WHERE list_id = ?)''', (list_id, owner_id, list_id))
+            return {'list_id': list_id, 'changed': changed}
+
+    def save_settings(self, owner_id: int, body: dict) -> None:
+        def valid(value, upper):
+            return type(value) in (int, float) and 0 <= value <= upper
+
+        weights = body.get('area_weights')
+        if (not isinstance(weights, list) or len(weights) != 4 or not all(valid(w, 100) for w in weights)
+                or weights != sorted(weights)):
+            raise ValueError('Use four ascending level weights between 0 and 100.')
+        context, confidence = body.get('min_context'), body.get('min_confidence')
+        if not all(valid(value, 1) for value in (context, confidence)):
+            raise ValueError('Thresholds must be between 0 and 1.')
+        definition = json.dumps(dict(area_weights=weights, min_context=context, min_confidence=confidence))
+        with self.connection:
+            self.connection.execute('''INSERT INTO account_settings VALUES (?, ?)
+                ON CONFLICT(owner_id) DO UPDATE SET definition = excluded.definition''', (owner_id, definition))
+
+    def snapshot(self, owner_id: int) -> dict:
+        with self.connection:
+            self.connection.execute('BEGIN')
+            settings = self.connection.execute('SELECT definition FROM account_settings WHERE owner_id = ?', (owner_id,)).fetchone()
+            settings = json.loads(settings[0]) if settings else dict(area_weights=WEIGHTS, min_context=.7, min_confidence=.5)
+            articles = [ArticleStore.decode(row) for row in self.connection.execute('SELECT * FROM articles ORDER BY arxiv_id')]
+            by_id = {}
+            for article in articles:
+                article.update(list_ids=[], scite_indicator=scite_indicator(article))
+                by_id[article['arxiv_id']] = article
+            for row in self.connection.execute('''SELECT i.list_id, i.arxiv_id FROM account_list_items i
+                    JOIN account_lists l ON l.id = i.list_id WHERE l.owner_id = ? ORDER BY i.list_id''', (owner_id,)):
+                by_id[row['arxiv_id']]['list_ids'].append(row['list_id'])
+            lists = [dict(row) for row in self.connection.execute('''SELECT l.id, l.name, count(i.arxiv_id) AS count
+                FROM account_lists l JOIN account_list_items i ON i.list_id = l.id WHERE l.owner_id = ?
+                GROUP BY l.id ORDER BY l.name_key''', (owner_id,))]
+            return dict(axes=self.axes(owner_id), articles=articles, lists=lists, area_rubric=RUBRIC, **settings)

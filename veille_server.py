@@ -10,7 +10,7 @@ import click
 from flask import Flask, abort, current_app, g, redirect, render_template_string, request, session, url_for
 from flask.cli import with_appcontext
 
-from server_store import ServerStore
+from server_store import NotFound, RevisionConflict, ServerStore
 
 LOGIN_PAGE = '''<!doctype html>
 <html lang="en"><meta charset="utf-8"><title>Veille arXiv — Sign in</title>
@@ -52,6 +52,7 @@ def create_app(config: Mapping[str, Any] | None = None) -> Flask:
     if not app.config['DB_PATH'] or not app.config['SECRET_KEY']:
         raise RuntimeError('Set VEILLE_DB and VEILLE_SESSION_SECRET before starting the server.')
     db = Path(app.config['DB_PATH'])
+    ServerStore.initialize(db)
 
     @app.before_request
     def load_user():
@@ -109,9 +110,51 @@ def create_app(config: Mapping[str, Any] | None = None) -> Flask:
         session.clear()
         return redirect(url_for('login'))
 
+    @app.get('/api/data')
+    def data():
+        with ServerStore(db) as store:
+            return store.snapshot(g.account_id)
+
+    @app.post('/api/axes')
+    def save_axis():
+        body = json_body()
+        with ServerStore(db) as store:
+            return store.save_axis(g.account_id, body.get('name'), body.get('context'), body.get('questions'),
+                                   axis_id=body.get('axis_id'), expected_version=body.get('expected_version'))
+
+    @app.post('/api/delete-axis')
+    def delete_axis():
+        body = json_body()
+        with ServerStore(db) as store:
+            store.delete_axis(g.account_id, body.get('axis_id'), body.get('expected_version'))
+        return {'ok': True}
+
+    @app.post('/api/lists')
+    def edit_list():
+        with ServerStore(db) as store:
+            return store.edit_list(g.account_id, json_body())
+
+    @app.post('/api/settings')
+    def save_settings():
+        with ServerStore(db) as store:
+            store.save_settings(g.account_id, json_body())
+        return {'ok': True}
+
+    @app.errorhandler(ValueError)
+    def invalid_data(error):
+        status = 404 if isinstance(error, NotFound) else 409 if isinstance(error, RevisionConflict) else 400
+        return {'error': str(error)}, status
+
     app.cli.add_command(create_account)
     app.cli.add_command(reset_password)
     return app
+
+
+def json_body() -> dict:
+    body = request.get_json(silent=True)
+    if not isinstance(body, dict):
+        raise ValueError('Expected a JSON object.')
+    return body
 
 
 @click.command('create-account')
