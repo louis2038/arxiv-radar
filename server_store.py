@@ -1,5 +1,6 @@
 """SQLite accounts and private server state, distinct from legacy local profiles."""
 
+from contextlib import closing
 import json
 from pathlib import Path
 import re
@@ -36,6 +37,12 @@ class ServerStore:
 
     @classmethod
     def initialize(cls, path: Path) -> None:
+        path = Path(path).resolve()
+        if path.exists():
+            with closing(sqlite3.connect(path.as_uri() + '?mode=ro', uri=True)) as existing:
+                tables = {row[0] for row in existing.execute("SELECT name FROM sqlite_master WHERE type = 'table'")}
+            if 'articles' in tables and 'accounts' not in tables:
+                raise RuntimeError('Refusing to open a legacy catalogue in place. Migrate a copy into a new server database.')
         ArticleStore(path).close()
         with cls(path) as store:
             store.connection.executescript('''

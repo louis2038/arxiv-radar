@@ -63,6 +63,12 @@ class MigrationTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'empty destination'):
             migrate_legacy(self.source, self.dest, self.mapping)
 
+    def test_server_refuses_to_initialize_a_legacy_catalogue_in_place(self):
+        digest = sha256(self.source.read_bytes()).digest()
+        with self.assertRaisesRegex(RuntimeError, 'legacy catalogue'):
+            create_app({'TESTING': True, 'DB_PATH': self.source, 'SECRET_KEY': 'test-only'})
+        self.assertEqual(sha256(self.source.read_bytes()).digest(), digest)
+
     def test_bad_mapping_and_same_source_leave_databases_unchanged(self):
         before = self.data(self.alice)
         with self.assertRaises(ValueError):
