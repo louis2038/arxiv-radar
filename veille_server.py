@@ -1,0 +1,137 @@
+"""Private Veille arXiv server factory and local administration commands."""
+
+from collections.abc import Mapping
+import os
+from pathlib import Path
+import secrets
+from typing import Any
+
+import click
+from flask import Flask, abort, current_app, g, redirect, render_template_string, request, session, url_for
+from flask.cli import with_appcontext
+
+from server_store import ServerStore
+
+LOGIN_PAGE = '''<!doctype html>
+<html lang="en"><meta charset="utf-8"><title>Veille arXiv — Sign in</title>
+<main><h1>Sign in to Veille arXiv</h1>{% if error %}<p role="alert">Invalid username or password.</p>{% endif %}
+<form action="{{ url_for('login') }}" method="post">
+<input type="hidden" name="csrf_token" value="{{ csrf }}">
+<label>Username <input name="username" autocomplete="username" required></label>
+<label>Password <input type="password" name="password" autocomplete="current-password" required></label>
+<button>Sign in</button></form></main></html>'''
+
+
+def csrf_token() -> str:
+    if 'csrf' not in session:
+        session['csrf'] = secrets.token_urlsafe(32)
+    return session['csrf']
+
+
+def verify_csrf(submitted: str | None) -> None:
+    expected = session.get('csrf')
+    if not expected or not submitted or not secrets.compare_digest(expected.encode(), submitted.encode()):
+        abort(403)
+
+
+def create_app(config: Mapping[str, Any] | None = None) -> Flask:
+    app = Flask(__name__, static_folder=None)
+    app.config.from_mapping(
+        DB_PATH=os.environ.get('VEILLE_DB'),
+        SECRET_KEY=os.environ.get('VEILLE_SESSION_SECRET'),
+        SESSION_COOKIE_NAME='veille_session',
+        SESSION_COOKIE_HTTPONLY=True,
+        SESSION_COOKIE_SAMESITE='Lax',
+        SESSION_COOKIE_SECURE=os.environ.get('VEILLE_SECURE_COOKIE', '').lower() in {'1', 'true'},
+        PUBLIC_URL=os.environ.get('VEILLE_PUBLIC_URL'),
+        IMPORT_TOKEN=os.environ.get('VEILLE_IMPORT_TOKEN'),
+        MAX_CONTENT_LENGTH=1024 * 1024,
+    )
+    if config:
+        app.config.update(config)
+    if not app.config['DB_PATH'] or not app.config['SECRET_KEY']:
+        raise RuntimeError('Set VEILLE_DB and VEILLE_SESSION_SECRET before starting the server.')
+    db = Path(app.config['DB_PATH'])
+
+    @app.before_request
+    def load_user():
+        account_id = session.get('account_id')
+        g.account_id = None
+        if account_id is not None:
+            with ServerStore(db) as store:
+                if store.session_valid(account_id, session.get('auth_revision')):
+                    g.account_id = account_id
+                else:
+                    session.clear()
+        if request.path.startswith('/api/'):
+            if g.account_id is None:
+                return {'error': 'Sign in required.'}, 401
+            if request.method not in {'GET', 'HEAD', 'OPTIONS'}:
+                verify_csrf(request.headers.get('X-CSRF-Token'))
+
+    @app.after_request
+    def headers(response):
+        response.headers['Cache-Control'] = 'no-store'
+        response.headers['X-Content-Type-Options'] = 'nosniff'
+        return response
+
+    @app.errorhandler(403)
+    def forbidden(error):
+        if request.path.startswith('/api/'):
+            return {'error': 'Unauthorized request.'}, 403
+        return error
+
+    @app.get('/')
+    def home():
+        if g.account_id is None:
+            return redirect(url_for('login'))
+        return render_template_string('''<!doctype html><title>Veille arXiv</title>
+            <h1>Veille arXiv</h1><form action="{{ url_for('logout') }}" method="post">
+            <input type="hidden" name="csrf_token" value="{{ csrf }}"><button>Sign out</button></form>''',
+            csrf=csrf_token())
+
+    @app.route('/login', methods=['GET', 'POST'])
+    def login():
+        if request.method == 'GET':
+            return render_template_string(LOGIN_PAGE, csrf=csrf_token(), error=False)
+        verify_csrf(request.form.get('csrf_token'))
+        with ServerStore(db) as store:
+            identity = store.authenticate(request.form.get('username', ''), request.form.get('password', ''))
+        if identity is None:
+            return render_template_string(LOGIN_PAGE, csrf=csrf_token(), error=True), 401
+        session.clear()
+        session['account_id'], session['auth_revision'] = identity
+        return redirect(url_for('home'))
+
+    @app.post('/logout')
+    def logout():
+        verify_csrf(request.form.get('csrf_token'))
+        session.clear()
+        return redirect(url_for('login'))
+
+    app.cli.add_command(create_account)
+    app.cli.add_command(reset_password)
+    return app
+
+
+@click.command('create-account')
+@click.argument('username')
+@with_appcontext
+def create_account(username: str):
+    _change_account('create_account', username)
+
+
+@click.command('reset-password')
+@click.argument('username')
+@with_appcontext
+def reset_password(username: str):
+    _change_account('reset_password', username)
+
+
+def _change_account(action: str, username: str) -> None:
+    password = click.prompt('Password', hide_input=True, confirmation_prompt=True)
+    try:
+        with ServerStore(Path(current_app.config['DB_PATH'])) as store:
+            getattr(store, action)(username, password)
+    except ValueError as exc:
+        raise click.ClickException(str(exc)) from exc
