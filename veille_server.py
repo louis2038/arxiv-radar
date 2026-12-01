@@ -10,6 +10,7 @@ import click
 from flask import Flask, abort, current_app, g, redirect, render_template_string, request, session, url_for
 from flask.cli import with_appcontext
 
+from axis_evaluations import AxisEvaluationService
 from server_store import NotFound, RevisionConflict, ServerStore
 
 LOGIN_PAGE = '''<!doctype html>
@@ -53,6 +54,7 @@ def create_app(config: Mapping[str, Any] | None = None) -> Flask:
         raise RuntimeError('Set VEILLE_DB and VEILLE_SESSION_SECRET before starting the server.')
     db = Path(app.config['DB_PATH'])
     ServerStore.initialize(db)
+    evaluations = AxisEvaluationService(db)
 
     @app.before_request
     def load_user():
@@ -112,8 +114,9 @@ def create_app(config: Mapping[str, Any] | None = None) -> Flask:
 
     @app.get('/api/data')
     def data():
+        job = evaluations.status(g.account_id)
         with ServerStore(db) as store:
-            return store.snapshot(g.account_id)
+            return dict(store.snapshot(g.account_id), job=job, model_error=evaluations.readiness())
 
     @app.post('/api/axes')
     def save_axis():
@@ -125,9 +128,17 @@ def create_app(config: Mapping[str, Any] | None = None) -> Flask:
     @app.post('/api/delete-axis')
     def delete_axis():
         body = json_body()
-        with ServerStore(db) as store:
-            store.delete_axis(g.account_id, body.get('axis_id'), body.get('expected_version'))
+        evaluations.delete_axis(g.account_id, body.get('axis_id'), body.get('expected_version'))
         return {'ok': True}
+
+    @app.post('/api/review')
+    def prepare_evaluation():
+        body = json_body()
+        return evaluations.prepare(g.account_id, body.get('ids'), body.get('axis_ids'), body.get('force', False))
+
+    @app.post('/api/run')
+    def run_evaluation():
+        return evaluations.start(g.account_id, json_body().get('review_id'))
 
     @app.post('/api/lists')
     def edit_list():

@@ -8,7 +8,7 @@ import sqlite3
 from werkzeug.security import check_password_hash, generate_password_hash
 
 from article_store import ArticleStore
-from domain_scoring import RUBRIC, WEIGHTS
+from domain_scoring import RUBRIC, WEIGHTS, metric
 from scite_metrics import scite_indicator
 
 
@@ -65,6 +65,19 @@ class ServerStore:
                 );
                 CREATE TABLE IF NOT EXISTS account_settings (
                     owner_id INTEGER PRIMARY KEY REFERENCES accounts(id), definition TEXT NOT NULL
+                );
+                CREATE TABLE IF NOT EXISTS axis_model_requests (
+                    id INTEGER PRIMARY KEY,
+                    arxiv_id TEXT NOT NULL REFERENCES articles(arxiv_id),
+                    model TEXT NOT NULL, input_tokens INTEGER
+                );
+                CREATE TABLE IF NOT EXISTS axis_results (
+                    arxiv_id TEXT NOT NULL REFERENCES articles(arxiv_id),
+                    axis_version_id INTEGER NOT NULL REFERENCES axis_versions(id) ON DELETE CASCADE,
+                    definition TEXT NOT NULL,
+                    request_id INTEGER REFERENCES axis_model_requests(id),
+                    evaluated_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now')),
+                    PRIMARY KEY (arxiv_id, axis_version_id)
                 );
             ''')
 
@@ -235,6 +248,40 @@ class ServerStore:
             self.connection.execute('''INSERT INTO account_settings VALUES (?, ?)
                 ON CONFLICT(owner_id) DO UPDATE SET definition = excluded.definition''', (owner_id, definition))
 
+    def reviewed_axes(self, owner_id: int, axis_ids: list[int]) -> list[dict]:
+        return [self._with_versions(self._axis_row(owner_id, axis_id)) for axis_id in axis_ids]
+
+    def has_axis_result(self, uid: str, owner_id: int, axis_id: int) -> bool:
+        return self.connection.execute('''SELECT 1 FROM axis_results r
+            JOIN axis_versions v ON v.id = r.axis_version_id JOIN axes a ON a.id = v.axis_id
+            WHERE r.arxiv_id = ? AND a.owner_id = ? AND a.id = ? LIMIT 1''', (uid, owner_id, axis_id)).fetchone() is not None
+
+    def save_axis_results(self, uid: str, results: list[tuple[int, dict]], model: str, tokens: int | None) -> None:
+        with self.connection:
+            request_id = self.connection.execute('''INSERT INTO axis_model_requests(arxiv_id, model, input_tokens)
+                VALUES (?, ?, ?)''', (uid, model, tokens)).lastrowid
+            self.connection.executemany('''INSERT INTO axis_results(arxiv_id, axis_version_id, definition, request_id)
+                VALUES (?, ?, ?, ?) ON CONFLICT(arxiv_id, axis_version_id) DO UPDATE SET
+                definition = excluded.definition, request_id = excluded.request_id, evaluated_at = excluded.evaluated_at''',
+                [(uid, version_id, json.dumps(result), request_id) for version_id, result in results])
+
+    def _attach_evaluations(self, articles: dict, axes: list[dict], owner_id: int, weights: list[int]) -> None:
+        current = {axis['id']: axis['version_id'] for axis in axes}
+        rows = self.connection.execute('''SELECT e.*, a.id AS axis_id, v.version_number, r.model, r.input_tokens
+            FROM axis_results e JOIN axis_versions v ON v.id = e.axis_version_id
+            JOIN axes a ON a.id = v.axis_id LEFT JOIN axis_model_requests r ON r.id = e.request_id
+            WHERE a.owner_id = ? ORDER BY e.evaluated_at DESC, v.version_number DESC''', (owner_id,))
+        for row in rows:
+            axis_id, version_id = row['axis_id'], row['axis_version_id']
+            value = json.loads(row['definition'])
+            value.update(metric(value['probabilities'], weights), axis_id=axis_id, version_id=version_id,
+                         version_number=row['version_number'], outdated=current[axis_id] != version_id,
+                         model=row['model'], input_tokens=row['input_tokens'], evaluated_at=row['evaluated_at'])
+            article = articles[row['arxiv_id']]
+            article['history'].append(value)
+            if axis_id not in article['evaluations'] or not value['outdated']:
+                article['evaluations'][axis_id] = value
+
     def snapshot(self, owner_id: int) -> dict:
         with self.connection:
             self.connection.execute('BEGIN')
@@ -243,7 +290,7 @@ class ServerStore:
             articles = [ArticleStore.decode(row) for row in self.connection.execute('SELECT * FROM articles ORDER BY arxiv_id')]
             by_id = {}
             for article in articles:
-                article.update(list_ids=[], scite_indicator=scite_indicator(article))
+                article.update(list_ids=[], evaluations={}, history=[], scite_indicator=scite_indicator(article))
                 by_id[article['arxiv_id']] = article
             for row in self.connection.execute('''SELECT i.list_id, i.arxiv_id FROM account_list_items i
                     JOIN account_lists l ON l.id = i.list_id WHERE l.owner_id = ? ORDER BY i.list_id''', (owner_id,)):
@@ -251,4 +298,6 @@ class ServerStore:
             lists = [dict(row) for row in self.connection.execute('''SELECT l.id, l.name, count(i.arxiv_id) AS count
                 FROM account_lists l JOIN account_list_items i ON i.list_id = l.id WHERE l.owner_id = ?
                 GROUP BY l.id ORDER BY l.name_key''', (owner_id,))]
-            return dict(axes=self.axes(owner_id), articles=articles, lists=lists, area_rubric=RUBRIC, **settings)
+            axes = self.axes(owner_id)
+            self._attach_evaluations(by_id, axes, owner_id, settings['area_weights'])
+            return dict(axes=axes, articles=articles, lists=lists, area_rubric=RUBRIC, **settings)
