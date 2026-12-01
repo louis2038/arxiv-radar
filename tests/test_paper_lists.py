@@ -1,6 +1,5 @@
 import unittest
 from article_store import ArticleStore
-from veille_ui import Application
 from tests import test_article_store as fixtures
 ARTICLE = fixtures.ARTICLE
 
@@ -19,13 +18,13 @@ class PaperListTests(unittest.TestCase):
             self.assertEqual(len(other.paper_lists()), 2)
         finally:
             other.close()
-        snapshot = Application(self.db).snapshot()
-        self.assertEqual(set(snapshot['articles'][0]['list_ids']), {first, second})
+        members = lambda: {row[0] for row in self.store.connection.execute(
+            'SELECT list_id FROM paper_list_items WHERE arxiv_id = ?', ids)}
+        self.assertEqual(members(), {first, second})
         self.assertEqual(self.store.edit_list('remove', ids, first)['changed'], 1)
         self.assertIsNotNone(self.store.get(ids[0]))
-        snapshot = Application(self.db).snapshot()
-        self.assertEqual(snapshot['articles'][0]['list_ids'], [second])
-        self.assertNotIn(first,[l['id'] for l in snapshot['lists']])
+        self.assertEqual(members(), {second})
+        self.assertNotIn(first,[l['id'] for l in self.store.paper_lists()])
 
     def test_invalid_selection_does_not_create_or_partially_fill_a_list(self):
         with self.assertRaises(ValueError):

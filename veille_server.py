@@ -7,12 +7,13 @@ import secrets
 from typing import Any
 
 import click
-from flask import Flask, abort, current_app, g, redirect, render_template_string, request, session, url_for
+from flask import Flask, abort, current_app, g, redirect, render_template_string, request, send_from_directory, session, url_for
 from flask.cli import with_appcontext
 
 from axis_evaluations import AxisEvaluationService
 from server_store import NotFound, RevisionConflict, ServerStore
 
+WEB_ROOT = Path(__file__).resolve().parent / 'web'
 LOGIN_PAGE = '''<!doctype html>
 <html lang="en"><meta charset="utf-8"><title>Veille arXiv — Sign in</title>
 <main><h1>Sign in to Veille arXiv</h1>{% if error %}<p role="alert">Invalid username or password.</p>{% endif %}
@@ -88,10 +89,17 @@ def create_app(config: Mapping[str, Any] | None = None) -> Flask:
     def home():
         if g.account_id is None:
             return redirect(url_for('login'))
-        return render_template_string('''<!doctype html><title>Veille arXiv</title>
-            <h1>Veille arXiv</h1><form action="{{ url_for('logout') }}" method="post">
-            <input type="hidden" name="csrf_token" value="{{ csrf }}"><button>Sign out</button></form>''',
-            csrf=csrf_token())
+        return (WEB_ROOT / 'index.html').read_text(encoding='utf-8').replace('__TOKEN__', csrf_token())
+
+    @app.get('/vendor/<path:asset>')
+    def vendor(asset):
+        return send_from_directory(WEB_ROOT / 'vendor', asset)
+
+    @app.get('/<string:asset>')
+    def web_asset(asset):
+        if asset not in {'app.js', 'axis-editor.js', 'rich-text.js', 'style.css'}:
+            abort(404)
+        return send_from_directory(WEB_ROOT, asset)
 
     @app.route('/login', methods=['GET', 'POST'])
     def login():

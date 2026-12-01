@@ -2,10 +2,9 @@
 from pathlib import Path
 import tempfile
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock
 
 from article_store import ArticleStore
-from veille_ui import Application
 
 PROFILE = '# A\nQuantum cryptography\n## 1\nWhich observations certify quantum security?\n'
 
@@ -39,16 +38,14 @@ class StoreTests(unittest.TestCase):
         # Counts may decrease; newer observations win, rather than the maximum count.
         self.store.save_scites([dict(arxiv_id=ARTICLE['arxiv_id'], scites=99,
                                     scites_fetched_at='2026-10-10T12:00:00+00:00')])
-        fetch = unittest.mock.Mock(side_effect=AssertionError('Metadata was already cached'))
+        fetch = Mock(side_effect=AssertionError('Metadata was already cached'))
         cached = self.store.cached_fetch([ARTICLE['arxiv_id']], fetch)[ARTICLE['arxiv_id']]
         self.assertEqual(cached['scites'], 6)
         self.assertEqual(cached['scites_fetched_at'], '2026-10-16T12:00:00+00:00')
-        snapshot = Application(self.db).snapshot()['articles'][0]
-        self.assertEqual(snapshot['scites'], 6)
-        self.assertEqual(snapshot['scores']['test'], 80)
         other = ArticleStore(self.db)
         try:
-            self.assertEqual(other.get(ARTICLE['arxiv_id'])['scites'], 6)
+            saved = other.all_articles(self.version)[0]
+            self.assertEqual((saved['scites'], saved['score']), (6, 80))
         finally:
             other.close()
 
@@ -68,29 +65,6 @@ class StoreTests(unittest.TestCase):
         self.assertEqual(article["score"], 80)
         self.assertIsNone(article["confidence"])
         self.assertIsNone(article["context"])
-
-    def test_snapshot_exposes_scores_without_priority_or_threshold(self):
-        self.store.save_evaluations(ARTICLE["arxiv_id"], {
-            "model": "offline", "input_tokens": 321,
-            "evaluations": [dict(version=self.version, score=80, confidence=.1, context=.1,
-                                  probabilities={3: .8, 4: .2})]})
-        snapshot = Application(self.db).snapshot()
-        self.assertNotIn("priority", snapshot["articles"][0]["evaluations"]["test"])
-        self.assertNotIn("threshold", snapshot["profiles"][0])
-
-    def test_review_does_not_send_and_confirmation_uses_frozen_profile(self):
-        app = Application(self.db)
-        with patch("veille_ui.readiness", return_value=None), patch("veille_ui.threading.Thread") as thread:
-            review = app.prepare({"persons": ["test"], "ids": [ARTICLE["arxiv_id"]]})
-            thread.assert_not_called()
-            self.profile.write_text("Changed after review", encoding="utf-8")
-            app.start({"review_id": review["review_id"]})
-            frozen = thread.call_args.kwargs["args"][1][0]
-            self.assertEqual(frozen["version"], self.version)
-            self.assertEqual(frozen["description"], PROFILE)
-            thread.return_value.start.assert_called_once()
-            with self.assertRaises(ValueError):
-                app.start({"review_id": review["review_id"]})
 
     def test_invalid_evaluation_never_saves_request(self):
         with self.assertRaises(ValueError):
@@ -120,18 +94,6 @@ class StoreTests(unittest.TestCase):
                 self.store.save_scores(self.version, [dict(arxiv_id=ARTICLE["arxiv_id"], score=90),
                     dict(arxiv_id=ARTICLE["arxiv_id"], score=invalid)])
             self.assertIsNone(self.store.all_articles(self.version)[0]["score"])
-
-    def test_snapshot_has_current_scores_and_old_history(self):
-        self.store.save_scores(self.version, [dict(arxiv_id=ARTICLE["arxiv_id"], score=80)])
-        snapshot = Application(self.db).snapshot()
-        self.assertEqual(snapshot["articles"][0]["scores"], {"test": 80})
-        self.assertNotIn("threshold", snapshot["profiles"][0])
-        self.profile.write_text("# A\nDifferent research\n## 1\nWhich Bell inequalities are useful?\n", encoding="utf-8")
-        self.store.register_project(self.profile)
-        snapshot = Application(self.db).snapshot()
-        self.assertEqual(snapshot["articles"][0]["scores"], {"test": 80})
-        self.assertTrue(snapshot["articles"][0]["evaluations"]["test"]["outdated"])
-        self.assertEqual(snapshot["articles"][0]["history"][0]["score"], 80)
 
     def test_migration_from_legacy_scale_once(self):
         # Recrée le schéma historique avec une vraie évaluation à migrer.

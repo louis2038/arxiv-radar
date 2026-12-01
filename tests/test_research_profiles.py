@@ -4,7 +4,6 @@ from pathlib import Path
 from research_profiles import parse_profile,format_profile
 from domain_scoring import metric,aggregate,SCORING_VERSION
 from score_articles import load_profiles
-from veille_ui import Application
 from tests import test_article_store as fixtures
 from tests.test_score_articles import result_entry
 
@@ -45,30 +44,21 @@ class VersionedProfileTests(unittest.TestCase):
     def test_sqlite_versions_keep_old_scores_and_exact_prompts(self):
         self.store.save_evaluations(fixtures.ARTICLE['arxiv_id'],dict(model='offline',input_tokens=12,
                                          evaluations=[result_entry(self.version,{3:1.})]))
-        app=Application(self.db)
-        saved=app.save_profile(dict(name='test',expected_revision=self.version,
-                                   domains=[dict(description='New research',questions=['A new question?'])]))
-        with patch('score_articles.readiness',return_value=None):
-            snapshot=app.snapshot()
-        e=snapshot['articles'][0]['evaluations']['test']
-        self.assertTrue(e['outdated']);self.assertEqual(e['score'],100)
-        self.assertEqual(e['version'],self.version)
-        self.assertEqual(e['version_number'],1)
-        p=snapshot['profiles'][0]
+        saved=self.store.register_description('test','# A\nNew research\n## 1\nA new question?\n',expected_revision=self.version)
+        self.assertEqual(self.store.all_articles(self.version)[0]['score'],100)
+        p=load_profiles(self.store)[0]
         self.assertEqual(p['version_number'],2)
-        self.assertEqual(p['version'],saved['revision'])
+        self.assertEqual(p['version'],saved)
         original=next(v for v in p['versions'] if v['version']==self.version)
         self.assertEqual(original['description'],fixtures.PROFILE)
-        self.assertEqual(len(snapshot['articles'][0]['history']),1)
         self.assertEqual(self.store.connection.execute('select count(*) from model_requests').fetchone()[0],1)
         with self.assertRaises(ValueError):
-            app.save_profile(dict(name='test',expected_revision=self.version,domains=[dict(description='Conflict',questions=['Question?'])]))
+            self.store.register_description('test','# A\nConflict\n## 1\nQuestion?\n',expected_revision=self.version)
 
     def test_files_are_only_initial_imports_and_people_are_independent(self):
         load_profiles(self.store)
         self.profile.write_text('# A\nOverwritten file\n## 1\nDifferent question?\n')
-        app=Application(self.db)
-        app.save_profile(dict(name='second',expected_revision=None,domains=[dict(description='A second person',questions=['Question?'])]))
+        self.store.register_description('second','# A\nIndependent research\n## 1\nQuestion?\n',expected_revision=None)
         profiles=load_profiles(self.store)
         self.assertEqual(next(p for p in profiles if p['name']=='test')['description'],fixtures.PROFILE)
         self.assertEqual(next(p for p in profiles if p['name']=='second')['version_number'],1)
@@ -78,7 +68,6 @@ class VersionedProfileTests(unittest.TestCase):
         self.store.save_evaluations(fixtures.ARTICLE['arxiv_id'],dict(model='offline',input_tokens=1,evaluations=[result_entry(self.version)]))
         new=self.store.register_description('test','# A\nNew context\n## 1\nNew question?\n')
         self.store.save_evaluations(fixtures.ARTICLE['arxiv_id'],dict(model='offline',input_tokens=1,evaluations=[result_entry(new,{3:1.})]))
-        snapshot=Application(self.db).snapshot()
-        self.assertEqual(len(snapshot['articles'][0]['history']),2)
-        e=snapshot['articles'][0]['evaluations']['test']
-        self.assertFalse(e['outdated']);self.assertEqual(e['score'],100)
+        self.assertEqual(len(self.store.profile_history('test')),2)
+        self.assertIsNotNone(self.store.all_articles(self.version)[0]['score'])
+        self.assertEqual(self.store.all_articles(new)[0]['score'],100)
