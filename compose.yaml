@@ -1,0 +1,15 @@
+# Optional. `podman compose` requires a separately installed Compose provider.
+services:
+  web:
+    build: .
+    image: localhost/veille-arxiv:local
+    ports:
+      - "${VEILLE_BIND_IP:-127.0.0.1}:${VEILLE_HOST_PORT:-8765}:8765"
+    env_file:
+      - "${VEILLE_ENV_FILE:?Set VEILLE_ENV_FILE to the absolute path of your server environment file}"
+    volumes:
+      - veille-data:/data
+    restart: unless-stopped
+volumes:
+  veille-data:
+    name: veille-data
