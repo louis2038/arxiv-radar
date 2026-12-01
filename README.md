@@ -105,6 +105,14 @@ Le second mode ne relance pas le navigateur. En cas d’échec l’export n’es
 
 Le manuel `GET /utcp` publie `import_articles` seul, sans clé intégrée. Avec `utcp==1.2.0` et `utcp-http==1.1.15`, enregistrer le manuel sous `veille`, fournir `veille_VEILLE_IMPORT_TOKEN` côté client, puis appeler `veille.import_articles` avec `{"body":{"articles":[…]}}`. Le plugin HTTP officiel exige HTTPS hors loopback : pour les agents sur le VPN, configurer `VEILLE_PUBLIC_URL` sur l’origine HTTPS du proxy privé. L’envoi direct depuis le collecteur n’utilise pas ce plugin.
 
+## Reprendre une base existante sans la modifier
+
+1. Arrêter la collecte le temps de faire une sauvegarde cohérente. Par exemple, avec le client SQLite : `sqlite3 articles.sqlite3 '.backup sauvegarde-veille.sqlite3'`. Conserver cette copie et le fichier d’origine.
+2. Créer les comptes avec la commande locale `create-account` sur une **nouvelle** base serveur, encore vide. Créer un fichier `attributions.json` comme `{"profiles":{"ancien_nom":"alice"},"lists":{"17":"bob"}}`. Pour retrouver les IDs de liste, consulter `SELECT id, name FROM paper_lists` sur la copie.
+3. Lancer `python migrate_legacy.py --source sauvegarde-veille.sqlite3 --dest veille-server.sqlite3 --mapping attributions.json`. La source est ouverte en lecture seule et doit être distincte de la destination. Ne pas importer les articles par HTTP avant cette migration : elle refuse une destination déjà remplie.
+
+La migration reprend le catalogue et les Scites, puis les axes et listes attribués. Elle récupère les anciennes notes par axe uniquement lorsque le contexte et les questions identifient l’axe sans ambiguïté. Les notes purement agrégées et les données non attribuées restent dans la sauvegarde, hors du serveur. Le rapport les signale ; aucune inférence n’est déclenchée.
+
 ## Lancer l’interface
 
 ```bash
