@@ -37,7 +37,7 @@
 
 Les blocs de tests ci-dessous fixent les entrées et assertions essentielles ; créer la base temporaire, les deux comptes `alice`/`bob` et les doublures dans chaque module de test concerné. Commandes à exécuter depuis la racine dans l’environnement de développement.
 
-### T1 — Connexion et administration locale
+### Task 1 — Connexion et administration locale
 
 **Fichiers :** `veille_server.py`, `server_store.py`, `requirements-server.txt`, `tests/test_server_auth.py`.
 
@@ -61,7 +61,7 @@ Les blocs de tests ci-dessous fixent les entrées et assertions essentielles ; c
 - [ ] Vert : relancer le module, attendu `OK`, y compris login après reset et logout avec CSRF valide.
 - [ ] Commit des quatre fichiers : `feat: add private server login and account commands`.
 
-### T2 — Données privées : axes, listes et réglages
+### Task 2 — Données privées : axes, listes et réglages
 
 **Fichiers :** `server_store.py`, `veille_server.py`, `tests/test_server_spaces.py`.
 
@@ -86,7 +86,7 @@ Les blocs de tests ci-dessous fixent les entrées et assertions essentielles ; c
 - [ ] Vert : `python -m unittest tests.test_server_auth tests.test_server_spaces -v` → `OK`.
 - [ ] Commit des trois fichiers : `feat: persist account-owned axes, lists and settings`.
 
-### T3 — Évaluations unitaires par axe
+### Task 3 — Évaluations unitaires par axe
 
 **Fichiers :** `axis_evaluations.py`, `server_store.py`, `veille_server.py`, `tests/test_axis_evaluations.py`.
 
@@ -109,7 +109,7 @@ Les blocs de tests ci-dessous fixent les entrées et assertions essentielles ; c
 - [ ] Vert : `python -m unittest tests.test_axis_evaluations tests.test_server_spaces -v` → `OK` avec SDK simulé.
 - [ ] Commit des quatre fichiers : `feat: evaluate and display independent axis results`.
 
-### T4 — Interface par axes (remplace Person)
+### Task 4 — Interface par axes (remplace Person)
 
 **Fichiers :** `web/index.html`, `web/app.js`, `web/profile-editor.js` (renommer en `web/axis-editor.js`), `web/style.css`, `veille_server.py`, `veille_ui.py`, `tests/test_filters.js`.
 
@@ -132,7 +132,7 @@ Les blocs de tests ci-dessous fixent les entrées et assertions essentielles ; c
 - [ ] Vert : `node tests/test_filters.js` et `python -m unittest discover -s tests -t .` → code 0 ; ouvrir une session locale à deux axes et vérifier l’affichage/confirmation après désactivation d’un axe.
 - [ ] Commit des fichiers listés : `feat: replace Person with selectable research axes`.
 
-### T5 — Import HTTP/UTCP et envoi depuis le collecteur
+### Task 5 — Import HTTP/UTCP et envoi depuis le collecteur
 
 **Fichiers :** `catalog_import.py`, `push_articles.py`, `scrape_scirate.py` (`build_parser`, `main`), `veille_server.py`, `requirements-utcp-test.txt`, `tests/test_catalog_import.py`, `tests/test_push_articles.py`, `README.md`.
 
@@ -158,7 +158,7 @@ Les blocs de tests ci-dessous fixent les entrées et assertions essentielles ; c
 - [ ] Vert : installer `requirements-utcp-test.txt`, relancer les deux tests et `python -m unittest tests.test_scrape_scirate -v` → `OK` sans SciRate réel ni TypeSafe.
 - [ ] Commit des fichiers listés : `feat: publish import_articles through HTTP and UTCP`.
 
-### T6 — Migration hors ligne des données historiques
+### Task 6 — Migration hors ligne des données historiques
 
 **Fichiers :** `migrate_legacy.py`, `server_store.py`, `tests/test_migrate_legacy.py`, `README.md`.
 
@@ -180,13 +180,13 @@ Les blocs de tests ci-dessous fixent les entrées et assertions essentielles ; c
 - [ ] Vert : relancer le module → `OK` ; vérifier aussi que la base source n’a pas changé et que rien de non attribué n’apparaît via `/api/data`.
 - [ ] Commit des quatre fichiers : `feat: migrate legacy catalogue and attributed research axes`.
 
-### T7 — Conteneur et recette VPN
+### Task 7 — Conteneur Podman et recette VPN
 
 **Fichiers :** `Dockerfile`, `.dockerignore`, `compose.yaml`, `scripts/smoke-server.sh`, `README.md`.
 
 **Interfaces :** service Compose `web` ; SQLite `/data/articles.sqlite3`, volume `veille-data`, port interne `8765`, hôte `127.0.0.1` par défaut, surcharge `VEILLE_BIND_IP` vers l’adresse VPN. Gunicorn `--workers 1 --threads 4` ; Python 3.12 slim, utilisateur non privilégié, liste d’inclusion explicite des fichiers serveur. Commandes Flask de T1 exécutables via `docker compose run --rm web flask --app veille_server …`.
 
-- [ ] Écrire une recette automatisée qui utilise un projet Compose et un volume dédiés au test ; créer un compte de test, importer le même article deux fois, vérifier le login et recréer le conteneur (`up -d --force-recreate`, sans supprimer le volume). Assertions shell :
+- [ ] Écrire une recette automatisée qui utilise des noms de conteneur et un volume dédiés au test ; créer un compte de test, importer le même article deux fois, vérifier le login et recréer le conteneur Podman, sans supprimer le volume. Assertions shell :
   ```bash
   test "$default_bind" = 127.0.0.1
   test "$first_counts" = '1 0'
@@ -194,7 +194,7 @@ Les blocs de tests ci-dessous fixent les entrées et assertions essentielles ; c
   test "$visible_id_after_recreate" = '1706.03762'
   ```
   Faire échouer la recette si l’image a un navigateur, une base préemballée ou un `.env` ; aucune clé TypeSafe dans l’environnement de test.
-- [ ] Rouge sur hôte Docker Compose : `bash scripts/smoke-server.sh` échoue car le service n’existe pas.
+- [ ] Rouge avec Podman : `bash scripts/smoke-server.sh` échoue car l’image ne peut pas être construite sans le fichier de build.
 - [ ] Créer l’image et Compose. Exclure les données, les environnements, les caches et les secrets du contexte. Rendre l’URL publique et les secrets de session et d’import explicites en exploitation ; monter uniquement les chemins d’entrée nécessaires pour les commandes de migration, source et mapping en lecture seule. Documenter démarrage, comptes, sauvegarde/restauration SQLite, reprise historique, port lié à l’IP du VPN ou reverse proxy VPN-only, et cookie `Secure` avec HTTPS. Ne jamais suggérer une publication sur `0.0.0.0` côté hôte.
-- [ ] Vert : `bash scripts/smoke-server.sh`, `python -m unittest discover -s tests -t .`, `node tests/test_filters.js` → code 0. Sur le poste actuel Podman est disponible mais Docker n’a pas été détecté : si Compose manque, faire la recette sur un hôte équipé et ne pas assimiler une validation de syntaxe à l’exécution du déploiement. Compléter la recette d’acceptation avec deux comptes/axes et un SDK simulé comme dans T2–T4.
+- [ ] Vert : `bash scripts/smoke-server.sh`, `python -m unittest discover -s tests -t .`, `node tests/test_filters.js` → code 0. Exécuter la recette avec `podman build` et `podman run`, et un volume de test dédié. Compose reste optionnel : `podman compose` nécessite un fournisseur absent du poste actuel. Compléter la recette d’acceptation avec deux comptes/axes et un SDK simulé comme dans T2–T4.
 - [ ] Commit des cinq fichiers : `feat: deploy the private server with Docker Compose`.
