@@ -92,6 +92,19 @@ Linux n’a pas d’écran X11 disponible, il peut utiliser xvfb. Aucun clic sur
 vérification humaine n’est automatisé. `--help` décrit les options de navigateur,
 les délais, les autres moteurs et la connexion CDP.
 
+## Envoyer les articles au serveur privé
+
+Le collecteur conserve son cache et son export local. Définir `VEILLE_IMPORT_TOKEN` dans l’environnement, puis choisir l’un des deux modes :
+
+```bash
+./collect.sh --push-url https://veille.exemple-vpn
+.venv/bin/python push_articles.py --server https://veille.exemple-vpn --input articles.json
+```
+
+Le second mode ne relance pas le navigateur. En cas d’échec l’export n’est pas altéré ; les lots déjà acceptés restent enregistrés et un nouvel envoi ne crée pas de doublons. Chaque lot `POST /api/import/articles` (`Authorization: Bearer …`) contient `{"articles":[…]}`, 100 articles et 1 Mio au maximum. La réponse `{"inserted":1,"existing":0}` compte les IDs arXiv canoniques uniques ; répéter un ID canonique dans le même lot est invalide. Les métadonnées initiales restent intactes et seuls les relevés de Scites strictement plus récents remplacent les précédents. L’import ne lance aucune évaluation.
+
+Le manuel `GET /utcp` publie `import_articles` seul, sans clé intégrée. Avec `utcp==1.2.0` et `utcp-http==1.1.15`, enregistrer le manuel sous `veille`, fournir `veille_VEILLE_IMPORT_TOKEN` côté client, puis appeler `veille.import_articles` avec `{"body":{"articles":[…]}}`. Le plugin HTTP officiel exige HTTPS hors loopback : pour les agents sur le VPN, configurer `VEILLE_PUBLIC_URL` sur l’origine HTTPS du proxy privé. L’envoi direct depuis le collecteur n’utilise pas ce plugin.
+
 ## Lancer l’interface
 
 ```bash

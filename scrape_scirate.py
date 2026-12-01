@@ -5,6 +5,7 @@ import argparse
 from contextlib import ExitStack
 from datetime import datetime, timezone
 import json
+import os
 from pathlib import Path
 import re
 import shutil
@@ -17,6 +18,7 @@ from urllib.parse import urlencode, urljoin, urlparse
 import requests
 from bs4 import BeautifulSoup
 from article_store import ArticleStore
+from push_articles import push_export, report
 
 BASE = "https://scirate.com"
 ARXIV_API = "https://export.arxiv.org/api/query"
@@ -337,6 +339,7 @@ Launcher paths are relative to the project directory.
     parser.add_argument("--manual-file", type=Path, help="Fichier texte : un identifiant ou une URL par ligne.")
     parser.add_argument("--manual-only", action="store_true", help="Uniquement les ajouts manuels, sans contacter SciRate.")
     parser.add_argument("--output", type=Path, default=Path("articles.json"), help="Export JSON de la sélection (défaut : articles.json).")
+    parser.add_argument("--push-url", help="Envoyer l’export au serveur après la collecte (clé VEILLE_IMPORT_TOKEN).")
     parser.add_argument("--engine", choices=["seleniumbase", "requests", "playwright"], help="Moteur SciRate (défaut : seleniumbase).")
     parser.add_argument("--browser", action="store_true", help="Alias du moteur SeleniumBase, désormais utilisé par défaut.")
     parser.add_argument("--cdp", metavar="URL", help="Connexion à un Brave/Chrome déjà lancé, par exemple http://127.0.0.1:9222.")
@@ -412,6 +415,12 @@ def main():
         print(f"Erreur : {exc}\nExport non remplacé.", file=sys.stderr)
         return 1
     print(f"Additional JSON export: {len(articles)} selected papers in {args.output.resolve()}")
+    if args.push_url:
+        try:
+            report(push_export(args.output, args.push_url, os.environ.get('VEILLE_IMPORT_TOKEN', '')))
+        except (OSError, ValueError) as exc:
+            print(f'Import : {exc}\nExport conservé.', file=sys.stderr)
+            return 1
     return 0
 
 
