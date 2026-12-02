@@ -2,6 +2,7 @@
 !Dockerfile
 !requirements-server.txt
 !requirements-model.txt
+!requirements-mcp.txt
 !veille_server.py
 !server_store.py
 !axis_evaluations.py

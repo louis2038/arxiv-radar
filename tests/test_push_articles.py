@@ -8,62 +8,109 @@ from threading import Thread
 import unittest
 from unittest.mock import patch
 
+from catalog_import import import_articles
 from push_articles import push_export
 from tests.test_catalog_import import ARTICLE, TOKEN
+from tests.test_mcp_import import live_server
 
 
 class PushTests(unittest.TestCase):
     def setUp(self):
         temp = TemporaryDirectory(); self.addCleanup(temp.cleanup)
         self.path = Path(temp.name) / 'articles.json'
-        self.sent, self.fail_requests = [], False
-        tests = self
-
-        class Handler(BaseHTTPRequestHandler):
-            def do_POST(self):
-                raw = self.rfile.read(int(self.headers['Content-Length']))
-                tests.sent.append((self.path, self.headers['Authorization'], raw))
-                if tests.fail_requests:
-                    self.send_response(503); self.end_headers(); return
-                response = json.dumps(dict(inserted=len(json.loads(raw)['articles']), existing=0)).encode()
-                self.send_response(200)
-                self.send_header('Content-Length', str(len(response)))
-                self.end_headers(); self.wfile.write(response)
-
-            def log_message(self, *args):
-                pass
-
-        server = ThreadingHTTPServer(('127.0.0.1', 0), Handler)
-        Thread(target=server.serve_forever, daemon=True).start()
-        self.addCleanup(server.server_close); self.addCleanup(server.shutdown)
-        self.url = f'http://127.0.0.1:{server.server_port}'
+        self.url = self.enterContext(live_server(Path(temp.name) / 'test.sqlite3', block_legacy=True))
+        self.sent = []
 
     def write_export(self, count, abstract='Abstract'):
         self.path.write_text(json.dumps({'schema_version': 5, 'articles': [dict(ARTICLE, arxiv_id=f'1710.{i:05d}',
                             abstract=abstract, score=100) for i in range(count)]}), encoding='utf-8')
 
+    def record(self, db, articles):
+        self.sent.append(len(articles))
+        self.assertTrue(all('score' not in article for article in articles))
+        return import_articles(db, articles)
+
+    def cli(self, token=TOKEN):
+        with patch.dict('os.environ', {'VEILLE_IMPORT_TOKEN': token}):
+            return subprocess.run([sys.executable, 'push_articles.py', '--server', self.url, '--input', str(self.path)],
+                                  capture_output=True, timeout=10)
+
     def test_batch_size_and_field_projection(self):
         self.write_export(101)
-        self.assertEqual(push_export(self.path, self.url, TOKEN), {'inserted': 101, 'existing': 0})
-        self.assertEqual([len(json.loads(raw)['articles']) for _, _, raw in self.sent], [100, 1])
-        path, token, body = self.sent[0]
-        self.assertEqual((path, token), ('/api/import/articles', f'Bearer {TOKEN}'))
-        self.assertNotIn('score', json.loads(body)['articles'][0])
+        with patch('catalog_import.import_articles', side_effect=self.record):
+            self.assertEqual(push_export(self.path, self.url, TOKEN), {'inserted': 101, 'existing': 0})
+            self.assertEqual(push_export(self.path, self.url, TOKEN), {'inserted': 0, 'existing': 101})
+        self.assertEqual(self.sent, [100, 1, 100, 1])
+        proc = self.cli()
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertIn(b'0 new articles, 101 already known.', proc.stdout)
 
     def test_utf8_bytes_make_larger_articles_split(self):
         self.write_export(3, 'é' * 180000)
-        push_export(self.path, self.url, TOKEN)
-        self.assertEqual([len(json.loads(raw)['articles']) for _, _, raw in self.sent], [2, 1])
-        self.assertTrue(all(len(raw) <= 1048576 for _, _, raw in self.sent))
+        with patch('catalog_import.import_articles', side_effect=self.record):
+            self.assertEqual(push_export(self.path, self.url, TOKEN), {'inserted': 3, 'existing': 0})
+        self.assertEqual(self.sent, [2, 1])
 
-    def test_failed_cli_push_preserves_export(self):
-        self.write_export(1)
+    def test_replay_after_second_batch_fails_preserves_export(self):
+        self.write_export(101)
         before = self.path.read_bytes()
-        self.fail_requests = True
-        with patch.dict('os.environ', {'VEILLE_IMPORT_TOKEN': TOKEN}):
-            proc = subprocess.run([sys.executable, 'push_articles.py', '--server', self.url, '--input', str(self.path)],
-                                  capture_output=True, timeout=10)
-        self.assertNotEqual(proc.returncode, 0)
-        self.assertIn(b'503', proc.stderr)
+
+        def fail_second(db, articles):
+            if len(articles) == 1:
+                raise ValueError(f'Tool failure: {TOKEN}')
+            return self.record(db, articles)
+
+        with patch('catalog_import.import_articles', side_effect=fail_second):
+            proc = self.cli()
+        self.assertEqual(proc.returncode, 1)
+        self.assertIn(b'Import:', proc.stderr)
         self.assertNotIn(TOKEN.encode(), proc.stderr)
         self.assertEqual(self.path.read_bytes(), before)
+        self.assertEqual(self.sent, [100])
+        self.assertEqual(push_export(self.path, self.url, TOKEN), {'inserted': 1, 'existing': 100})
+
+    def test_bad_token_or_unexpected_counts_fail(self):
+        self.write_export(1)
+        wrong = 'wrong-secret-value'
+        proc = self.cli(wrong)
+        self.assertEqual(proc.returncode, 1)
+        self.assertNotIn(wrong.encode(), proc.stderr)
+        with patch('catalog_import.import_articles', return_value={'inserted': 2, 'existing': 0}):
+            proc = self.cli()
+        self.assertEqual(proc.returncode, 1)
+        self.assertNotIn(TOKEN.encode(), proc.stderr)
+
+    def test_cleartext_remote_url_is_rejected(self):
+        with self.assertRaisesRegex(ValueError, 'HTTPS'):
+            push_export(self.path, 'http://example.test', TOKEN)
+
+    def test_never_follows_redirects_even_on_same_origin(self):
+        self.write_export(1)
+        requests = []
+
+        class Handler(BaseHTTPRequestHandler):
+            def do_POST(self):
+                requests.append(self.path)
+                self.send_response(307 if self.path == '/mcp' else 500)
+                self.send_header('Location', self.server.target)
+                self.end_headers()
+
+            def log_message(self, *args):
+                pass
+
+        def serve():
+            server = ThreadingHTTPServer(('127.0.0.1', 0), Handler)
+            Thread(target=server.serve_forever, daemon=True).start()
+            self.addCleanup(server.server_close); self.addCleanup(server.shutdown)
+            return server
+
+        proxy, downstream = serve(), serve()
+        self.url = f'http://127.0.0.1:{proxy.server_port}'
+        for destination in ('/target', f'http://127.0.0.1:{downstream.server_port}/target'):
+            with self.subTest(destination=destination):
+                requests.clear()
+                proxy.target = destination
+                proc = self.cli()
+                self.assertEqual(proc.returncode, 1)
+                self.assertEqual(requests, ['/mcp'])
+                self.assertNotIn(TOKEN.encode(), proc.stderr)

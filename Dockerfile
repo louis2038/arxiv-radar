@@ -2,7 +2,7 @@ FROM docker.io/library/python:3.12-slim
 
 ENV PYTHONUNBUFFERED=1 PYTHONDONTWRITEBYTECODE=1 VEILLE_DB=/data/articles.sqlite3
 WORKDIR /app
-COPY requirements-server.txt requirements-model.txt ./
+COPY requirements-server.txt requirements-model.txt requirements-mcp.txt ./
 RUN pip install --no-cache-dir -r requirements-server.txt \
     && groupadd --system --gid 10001 veille \
     && useradd --system --uid 10001 --gid 10001 --no-create-home veille \

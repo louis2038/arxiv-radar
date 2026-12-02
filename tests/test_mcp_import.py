@@ -13,6 +13,7 @@ from veille_asgi import create_asgi_app
 import httpx
 from mcp import ClientSession
 from mcp.client.streamable_http import streamable_http_client
+from starlette.responses import Response
 import uvicorn
 
 from server_store import ServerStore
@@ -22,13 +23,19 @@ HEADERS = {'Authorization': f'Bearer {TOKEN}'}
 
 
 @contextmanager
-def live_server(db, **config):
+def live_server(db, *, block_legacy=False, **config):
     with socket.socket() as sock:
         sock.bind(('127.0.0.1', 0))
         base = f'http://127.0.0.1:{sock.getsockname()[1]}'
         app = create_asgi_app({'DB_PATH': db, 'SECRET_KEY': 'test-only', 'IMPORT_TOKEN': TOKEN,
                                'PUBLIC_URL': base, **config})
-        server = uvicorn.Server(uvicorn.Config(app, lifespan='on', log_level='critical', ws='none'))
+        async def route(scope, receive, send):
+            if block_legacy and scope.get('path') == '/api/import/articles':
+                await Response(status_code=404)(scope, receive, send)
+            else:
+                await app(scope, receive, send)
+
+        server = uvicorn.Server(uvicorn.Config(route, lifespan='on', log_level='critical', ws='none'))
         thread = Thread(target=server.run, kwargs={'sockets': [sock]}, daemon=True)
         thread.start()
         try:

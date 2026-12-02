@@ -339,7 +339,7 @@ Launcher paths are relative to the project directory.
     parser.add_argument("--manual-file", type=Path, help="Fichier texte : un identifiant ou une URL par ligne.")
     parser.add_argument("--manual-only", action="store_true", help="Uniquement les ajouts manuels, sans contacter SciRate.")
     parser.add_argument("--output", type=Path, default=Path("articles.json"), help="Export JSON de la sélection (défaut : articles.json).")
-    parser.add_argument("--push-url", help="Envoyer l’export au serveur après la collecte (clé VEILLE_IMPORT_TOKEN).")
+    parser.add_argument("--push-url", help="Envoyer l’export via MCP après la collecte (origine du serveur, clé VEILLE_IMPORT_TOKEN).")
     parser.add_argument("--engine", choices=["seleniumbase", "requests", "playwright"], help="Moteur SciRate (défaut : seleniumbase).")
     parser.add_argument("--browser", action="store_true", help="Alias du moteur SeleniumBase, désormais utilisé par défaut.")
     parser.add_argument("--cdp", metavar="URL", help="Connexion à un Brave/Chrome déjà lancé, par exemple http://127.0.0.1:9222.")
