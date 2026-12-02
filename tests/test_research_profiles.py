@@ -1,11 +1,14 @@
 import unittest
-from unittest.mock import patch
-from pathlib import Path
 from research_profiles import parse_profile,format_profile
 from domain_scoring import metric,aggregate,SCORING_VERSION
-from score_articles import load_profiles
 from tests import test_article_store as fixtures
-from tests.test_score_articles import result_entry
+
+
+def result_entry(version, probabilities=None):
+    probabilities = probabilities or {0: 1.}
+    domain = dict(id='A', description='Quantum cryptography', questions=[dict(id='A1', text='Security?')],
+                  raw_score=0, confidence=.9, context=.95, probabilities=probabilities, **metric(probabilities))
+    return dict(aggregate([domain]), version=version)
 
 
 class ProfileFormatTests(unittest.TestCase):
@@ -46,22 +49,21 @@ class VersionedProfileTests(unittest.TestCase):
                                          evaluations=[result_entry(self.version,{3:1.})]))
         saved=self.store.register_description('test','# A\nNew research\n## 1\nA new question?\n',expected_revision=self.version)
         self.assertEqual(self.store.all_articles(self.version)[0]['score'],100)
-        p=load_profiles(self.store)[0]
+        p=self.store.profiles()[0]
         self.assertEqual(p['version_number'],2)
         self.assertEqual(p['version'],saved)
-        original=next(v for v in p['versions'] if v['version']==self.version)
+        original=next(v for v in self.store.profile_history('test') if v['version']==self.version)
         self.assertEqual(original['description'],fixtures.PROFILE)
         self.assertEqual(self.store.connection.execute('select count(*) from model_requests').fetchone()[0],1)
         with self.assertRaises(ValueError):
             self.store.register_description('test','# A\nConflict\n## 1\nQuestion?\n',expected_revision=self.version)
 
     def test_files_are_only_initial_imports_and_people_are_independent(self):
-        load_profiles(self.store)
         self.profile.write_text('# A\nOverwritten file\n## 1\nDifferent question?\n')
         self.store.register_description('second','# A\nIndependent research\n## 1\nQuestion?\n',expected_revision=None)
-        profiles=load_profiles(self.store)
-        self.assertEqual(next(p for p in profiles if p['name']=='test')['description'],fixtures.PROFILE)
-        self.assertEqual(next(p for p in profiles if p['name']=='second')['version_number'],1)
+        profiles={p['profile_name']: p for p in self.store.profiles()}
+        self.assertEqual(profiles['test']['description'],fixtures.PROFILE)
+        self.assertEqual(profiles['second']['version_number'],1)
         self.assertEqual(self.store.connection.execute('select count(*) from scoring_specs where version=?',(SCORING_VERSION,)).fetchone()[0],1)
 
     def test_recalculate_current_keeps_previous_result_in_history(self):

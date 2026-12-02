@@ -74,12 +74,12 @@ PY
 
 mcp_push() {
   VEILLE_IMPORT_TOKEN=$(grep '^VEILLE_IMPORT_TOKEN=' "$work/env" | cut -d= -f2-) \
-    "$python" push_articles.py --server "$url" --input "$work/export.json"
+    "$python" tests/mcp_smoke_client.py "$url" "$work/export.json"
 }
 
 start
-first_counts=$(mcp_push); test "$first_counts" = 'Import: 1 new articles, 0 already known.'
-replay_counts=$(mcp_push); test "$replay_counts" = 'Import: 0 new articles, 1 already known.'
+first_counts=$(mcp_push); test "$first_counts" = '1 0'
+replay_counts=$(mcp_push); test "$replay_counts" = '0 1'
 test "$(browser_request)" = '1706.03762'
 podman rm -f "$name" >/dev/null
 container_created=false

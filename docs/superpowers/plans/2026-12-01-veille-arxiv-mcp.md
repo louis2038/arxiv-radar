@@ -1,5 +1,7 @@
 # Import MCP natif — Implementation Plan
 
+> Document historique : les lanceurs de collecte et la structure étaient ceux du dépôt combiné. Voir la [séparation en deux dépôts](../specs/2026-12-02-veille-arxiv-deux-depots-design.md) pour l’organisation actuelle.
+
 > Plan historique exécuté. La restriction HTTPS hors boucle locale décrite ci-dessous a ensuite été supprimée pour le déploiement WireGuard ; voir la spécification et le README à jour.
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.

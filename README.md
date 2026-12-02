@@ -1,6 +1,6 @@
-# Veille SciRate + arXiv
+# Veille arXiv — serveur
 
-Un catalogue arXiv commun et des espaces privés : chaque compte possède ses axes de recherche (contexte et questions), ses évaluations, ses listes et ses réglages d’affichage. La collecte SciRate/arXiv tourne séparément, sur la machine qui dispose d’un navigateur. Le serveur ne contient ni navigateur ni collecteur.
+Un catalogue arXiv commun et des espaces privés : chaque compte possède ses axes de recherche (contexte et questions), ses évaluations, ses listes et ses réglages d’affichage. **Le catalogue de référence est sur le serveur** : `/data/articles.sqlite3`, dans le volume Podman `veille-data`, contient les articles et les données de compte. Le site et les évaluations des articles importés restent disponibles sans collecteur connecté. La collecte SciRate/arXiv tourne sur un autre poste et communique uniquement via MCP ; le serveur ne contient ni navigateur ni collecteur.
 
 ## Déployer sur le VPN avec Podman
 
@@ -45,7 +45,7 @@ Par défaut, le port hôte écoute **uniquement sur la boucle locale**. Le colle
 
 - Pour ajouter un compte ou réinitialiser son mot de passe, relancer la commande d’administration ci-dessus avec `create-account` ou `reset-password`. Une réinitialisation invalide les sessions existantes du compte.
 - `podman logs veille-arxiv` affiche les journaux. Sauvegarder le volume avant toute mise à jour. Refaire `podman build`, puis `podman stop veille-arxiv && podman rm veille-arxiv` et relancer la commande `podman run` avec **le même volume `veille-data`**. Une évaluation en cours est interrompue au redémarrage, mais les résultats déjà enregistrés restent disponibles.
-- Pour passer d’UTCP à MCP, mettre à jour le collecteur en même temps que le serveur (`./install.sh` installe le SDK). Il n’y a pas de migration SQLite pour cette bascule ; ne pas recréer les comptes, le volume ni le cache du collecteur.
+- La séparation en deux dépôts ne change pas le schéma SQLite : une installation serveur déjà initialisée garde son volume et ses comptes. Si tu viens du catalogue local historique, suis plutôt la procédure de migration hors ligne ci-dessous.
 - Si un fournisseur Compose est installé, `VEILLE_ENV_FILE="$VEILLE_ENV_FILE" podman compose up -d --build` est une alternative au `podman run` (ne pas lancer les deux à la fois). `compose.yaml` reprend la même adresse de liaison et le volume `veille-data`.
 
 ## Utiliser les axes et les listes
@@ -57,25 +57,9 @@ Par défaut, le port hôte écoute **uniquement sur la boucle locale**. Le colle
 
 Un appel TypeSafe peut regrouper plusieurs axes d’un même article, mais les notes ne sont pas agrégées. Chaque axe reçoit un score sur 100 issu des probabilités des quatre niveaux de pertinence, avec les poids d’affichage ajustables. Les détails montrent les probabilités, la confiance et le contexte séparément. Un compte ne peut pas lire les axes, l’historique ou les listes des autres comptes.
 
-## Collecter et envoyer des articles
+## Envoyer des articles via MCP
 
-Sur le poste de collecte uniquement : `./install.sh` prépare Python et le navigateur ; sous Linux, `./install.sh --system-deps` propose aussi l’installation des paquets système. `./collect.sh --help` indique les moteurs et filtres. Exemples :
-
-```bash
-./collect.sh --range 7 --alpha 3 --categories quant-ph cs.CR
-./collect.sh --manual-only --add 1706.03762
-```
-
-Le collecteur conserve son cache SQLite et son export JSON local. Pour pousser l’export, configurer `VEILLE_IMPORT_TOKEN` dans le shell du collecteur (la clé du serveur, jamais la clé TypeSafe) :
-
-```bash
-./collect.sh --push-url http://10.0.0.1:8765
-.venv/bin/python push_articles.py --server http://10.0.0.1:8765 --input articles.json
-```
-
-La seconde commande n’ouvre pas le navigateur. Donner l’**origine** au collecteur, sans `/mcp` : le CLI ajoute ce chemin, ne suit pas les redirections et n’utilise aucun modèle. Un échec conserve l’export ; les lots acceptés restent enregistrés et un nouvel envoi ne crée pas de doublons. Les métadonnées initiales restent intactes et seuls les relevés de Scites strictement plus récents remplacent les précédents.
-
-### Connecter un client MCP
+Le projet indépendant **`veille_arxiv-collecteur`** (`../veille_arxiv-collecteur/README.md` si les deux dépôts sont côte à côte) documente l’installation `uv`, la collecte et le renvoi d’un export existant. Ce dépôt serveur n’a pas besoin de ce dossier. Le cache SQLite et l’export restent sur le poste de collecte. Un nouvel envoi ne crée pas de doublons ; les métadonnées initiales restent intactes et seuls les relevés Scites strictement plus récents remplacent les précédents.
 
 - **Transport** : Streamable HTTP. **URL** : `http://10.0.0.1:8765/mcp` sur WireGuard, ou `https://veille.exemple-vpn/mcp` avec un proxy HTTPS. **En-tête personnalisé** : `Authorization: Bearer <clé d’import>` (fourni par le client pour la découverte aussi). Sans jeton côté serveur, l’accès MCP est fermé et le site reste utilisable. Ce serveur ne propose pas OAuth : le client doit accepter un Bearer personnalisé et pouvoir joindre le VPN. Certains clients MCP distants peuvent imposer HTTPS de leur côté.
 - **Seul outil** : `import_articles`, arguments `{"articles":[…]}`, résultat structuré `{"inserted":1,"existing":0}`. Maximum 100 articles et 1 Mio d’arguments JSON compacts par lot (2 Mio pour le corps HTTP complet). Les compteurs portent sur les IDs arXiv canoniques uniques ; les doublons au sein d’un lot sont invalides. Rien n’est évalué et la clé MCP ne donne aucun accès aux comptes, axes ou listes.
@@ -122,10 +106,10 @@ Le mode `xb` refuse d’écraser une base. Pour vérifier ou mettre en service l
 ## Développement et tests
 
 ```bash
-python -m pip install -r requirements.txt -r requirements-server.txt
+python -m pip install -r requirements-server.txt
 python -m unittest discover -s tests -t .
 node tests/test_filters.js
 PYTHON="$(command -v python)" bash scripts/smoke-server.sh
 ```
 
-La recette Podman construit une image, utilise un volume temporaire distinct et vérifie la connexion, l’import MCP avec le CLI, le renvoi sans doublon et la persistance après recréation du conteneur. Le Python hôte doit avoir installé `requirements-mcp.txt`. Les tests ne consomment pas de crédits TypeSafe. `python veille_ui.py --help` décrit le lancement local sur la boucle locale ; utiliser une base distincte du catalogue historique.
+La recette Podman utilise un volume temporaire distinct. Elle vérifie que l’image ne contient pas de navigateur, que le seul outil MCP est `import_articles`, qu’un article importé puis renvoyé n’est pas dupliqué et qu’il reste visible après connexion et recréation du conteneur. Le client de test utilise le SDK officiel installé par `requirements-server.txt`. Aucun collecteur ni crédit TypeSafe n’est nécessaire.

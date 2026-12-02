@@ -1,5 +1,0 @@
-• Computation and Language : cs.CL (Computer Science - Computation and Language)
-• Cryptography and Security : cs.CR (Computer Science - Cryptography and Security)
-• Mathematical Physics : math-ph (Mathematical Physics)
-• Quantum Algebra : math.QA (Mathematics - Quantum Algebra)
-• Quantum Physics : quant-ph (Quantum Physics)

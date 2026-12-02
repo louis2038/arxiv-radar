@@ -1,5 +1,7 @@
 # Veille arXiv — import MCP natif
 
+> Document historique : les lanceurs de collecte et la structure étaient ceux du dépôt combiné. Voir la [séparation en deux dépôts](2026-12-02-veille-arxiv-deux-depots-design.md) pour l’organisation actuelle.
+
 Ce document remplace les décisions **d’import HTTP/UTCP** de la [conception serveur initiale](2026-12-01-veille-arxiv-serveur-design.md). Le catalogue, la migration hors ligne, l’application web et ses espaces privés ne changent pas.
 
 ## Objectif et approche

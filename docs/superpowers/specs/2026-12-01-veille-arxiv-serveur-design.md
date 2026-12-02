@@ -1,5 +1,7 @@
 # Veille arXiv sur serveur privé : conception v1
 
+> Document historique : les lanceurs de collecte et la structure étaient ceux du dépôt combiné. Voir la [séparation en deux dépôts](2026-12-02-veille-arxiv-deux-depots-design.md) pour l’organisation actuelle.
+
 ## Objectif
 
 Plusieurs utilisateurs accèdent via le VPN à la même veille scientifique. Le catalogue d’articles est commun, mais chaque compte se connecte avec un identifiant et un mot de passe pour retrouver ses axes de recherche et ses listes. L’application serveur ne dépend ni de SciRate ni d’un navigateur pour recevoir des articles.
