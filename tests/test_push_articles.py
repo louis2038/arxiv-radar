@@ -1,6 +1,7 @@
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 from pathlib import Path
+import socket
 import subprocess
 import sys
 from tempfile import TemporaryDirectory
@@ -9,7 +10,7 @@ import unittest
 from unittest.mock import patch
 
 from catalog_import import import_articles
-from push_articles import push_export
+from push_articles import _mcp_url, push_export
 from tests.test_catalog_import import ARTICLE, TOKEN
 from tests.test_mcp_import import live_server
 
@@ -80,11 +81,25 @@ class PushTests(unittest.TestCase):
         self.assertEqual(proc.returncode, 1)
         self.assertNotIn(TOKEN.encode(), proc.stderr)
 
-    def test_cleartext_remote_url_is_rejected(self):
-        with self.assertRaisesRegex(ValueError, 'HTTPS'):
-            push_export(self.path, 'http://example.test', TOKEN)
+    def test_cleartext_urls_accept_ipv4_and_ipv6_outside_loopback(self):
+        for origin in ('http://10.0.0.1:8765', 'http://[fd42::1]:8765', 'http://192.0.2.1'):
+            with self.subTest(origin=origin):
+                self.assertEqual(_mcp_url(origin), origin + '/mcp')
 
-    def test_cleartext_loopback_ignores_environment_proxies(self):
+    def test_cleartext_named_server_imports_over_mcp(self):
+        self.write_export(1)
+        origin = self.enterContext(live_server(self.path.with_name('named.sqlite3'), hostname='veille.test'))
+        getaddrinfo = socket.getaddrinfo
+
+        def resolve(host, *args, **kwargs):
+            if host in ('veille.test', b'veille.test'):
+                host = '127.0.0.1'
+            return getaddrinfo(host, *args, **kwargs)
+
+        with patch('socket.getaddrinfo', side_effect=resolve):
+            self.assertEqual(push_export(self.path, origin, TOKEN), {'inserted': 1, 'existing': 0})
+
+    def test_cleartext_ignores_environment_proxies(self):
         self.write_export(1)
         with patch.dict('os.environ', {'HTTP_PROXY': 'http://127.0.0.1:0', 'NO_PROXY': ''}, clear=True):
             self.assertEqual(push_export(self.path, self.url, TOKEN), {'inserted': 1, 'existing': 0})

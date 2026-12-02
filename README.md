@@ -37,9 +37,11 @@ podman run -d --name veille-arxiv --env-file "$VEILLE_ENV_FILE" \
   localhost/veille-arxiv:local
 ```
 
-Par défaut, le port hôte écoute **uniquement sur la boucle locale**. Pour le collecteur et les clients MCP distants, utiliser **HTTPS via le VPN** : le collecteur refuse HTTP hors loopback. Laisser le conteneur publié sur `127.0.0.1` et rendre le proxy HTTPS accessible **uniquement via le VPN**. Vérifier le pare-feu, les routes et l’absence de transfert de port public.
+Par défaut, le port hôte écoute **uniquement sur la boucle locale**. Le collecteur accepte HTTP et HTTPS, sans restriction d’adresse. **N’utiliser HTTP que sur un trajet de confiance** : le mot de passe web et la clé MCP ne sont pas chiffrés par HTTP lui-même.
 
-Mettre l’origine exacte du proxy (par exemple `https://veille.exemple-vpn`) dans `VEILLE_PUBLIC_URL` et activer `VEILLE_SECURE_COOKIE=1`. Utiliser un certificat approuvé par les clients. Servir le site à la racine et transmettre `/mcp` sans redirection, en conservant `Authorization`, `Accept` et les en-têtes MCP. Pour `Host`, conserver le nom public déclaré ou celui du serveur loopback. Si le client envoie `Origin`, cet en-tête doit correspondre à `VEILLE_PUBLIC_URL`. Ne pas ouvrir un port public pour la validation du certificat.
+**WireGuard et Podman sur la même machine, sans certificat :** remplacez `VEILLE_BIND_IP=127.0.0.1` dans la commande ci-dessus par l’IP WireGuard du serveur, par exemple `VEILLE_BIND_IP=10.0.0.1`. Dans `server.env`, indiquez `VEILLE_PUBLIC_URL=http://10.0.0.1:8765` et gardez `VEILLE_SECURE_COOKIE=0`. Le pare-feu doit permettre l’accès à `8765/tcp` uniquement via WireGuard ; ne publiez ni ne redirigez ce port depuis l’interface publique. Si vous avez déjà une redirection réservée aux paquets WireGuard vers le conteneur local, indiquez dans `VEILLE_PUBLIC_URL` l’origine exacte que les clients utilisent, port compris.
+
+**HTTPS via le VPN (facultatif) :** laissez le conteneur sur `127.0.0.1` et exposez le proxy HTTPS uniquement via le VPN, avec un certificat approuvé par les clients. Mettez l’origine exacte du proxy dans `VEILLE_PUBLIC_URL` et activez `VEILLE_SECURE_COOKIE=1`. Servez le site à la racine et transmettez `/mcp` sans redirection, en conservant `Authorization`, `Accept` et les en-têtes MCP. Pour `Host`, conservez le nom public déclaré ou celui du serveur loopback. Si le client envoie `Origin`, cet en-tête doit correspondre à `VEILLE_PUBLIC_URL`.
 
 - Pour ajouter un compte ou réinitialiser son mot de passe, relancer la commande d’administration ci-dessus avec `create-account` ou `reset-password`. Une réinitialisation invalide les sessions existantes du compte.
 - `podman logs veille-arxiv` affiche les journaux. Sauvegarder le volume avant toute mise à jour. Refaire `podman build`, puis `podman stop veille-arxiv && podman rm veille-arxiv` et relancer la commande `podman run` avec **le même volume `veille-data`**. Une évaluation en cours est interrompue au redémarrage, mais les résultats déjà enregistrés restent disponibles.
@@ -67,15 +69,15 @@ Sur le poste de collecte uniquement : `./install.sh` prépare Python et le navig
 Le collecteur conserve son cache SQLite et son export JSON local. Pour pousser l’export, configurer `VEILLE_IMPORT_TOKEN` dans le shell du collecteur (la clé du serveur, jamais la clé TypeSafe) :
 
 ```bash
-./collect.sh --push-url https://veille.exemple-vpn
-.venv/bin/python push_articles.py --server https://veille.exemple-vpn --input articles.json
+./collect.sh --push-url http://10.0.0.1:8765
+.venv/bin/python push_articles.py --server http://10.0.0.1:8765 --input articles.json
 ```
 
 La seconde commande n’ouvre pas le navigateur. Donner l’**origine** au collecteur, sans `/mcp` : le CLI ajoute ce chemin, ne suit pas les redirections et n’utilise aucun modèle. Un échec conserve l’export ; les lots acceptés restent enregistrés et un nouvel envoi ne crée pas de doublons. Les métadonnées initiales restent intactes et seuls les relevés de Scites strictement plus récents remplacent les précédents.
 
 ### Connecter un client MCP
 
-- **Transport** : Streamable HTTP. **URL** : `https://veille.exemple-vpn/mcp`. **En-tête personnalisé** : `Authorization: Bearer <clé d’import>` (fourni par le client pour la découverte aussi). Sans jeton côté serveur, l’accès MCP est fermé et le site reste utilisable. Ce serveur ne propose pas OAuth : le client doit accepter un Bearer personnalisé et pouvoir joindre le VPN.
+- **Transport** : Streamable HTTP. **URL** : `http://10.0.0.1:8765/mcp` sur WireGuard, ou `https://veille.exemple-vpn/mcp` avec un proxy HTTPS. **En-tête personnalisé** : `Authorization: Bearer <clé d’import>` (fourni par le client pour la découverte aussi). Sans jeton côté serveur, l’accès MCP est fermé et le site reste utilisable. Ce serveur ne propose pas OAuth : le client doit accepter un Bearer personnalisé et pouvoir joindre le VPN. Certains clients MCP distants peuvent imposer HTTPS de leur côté.
 - **Seul outil** : `import_articles`, arguments `{"articles":[…]}`, résultat structuré `{"inserted":1,"existing":0}`. Maximum 100 articles et 1 Mio d’arguments JSON compacts par lot (2 Mio pour le corps HTTP complet). Les compteurs portent sur les IDs arXiv canoniques uniques ; les doublons au sein d’un lot sont invalides. Rien n’est évalué et la clé MCP ne donne aucun accès aux comptes, axes ou listes.
 - Les anciennes entrées `GET /utcp` et `POST /api/import/articles` ne sont plus disponibles. L’interface web conserve ses propres routes.
 
@@ -91,7 +93,7 @@ La seconde commande n’ouvre pas le navigateur. Donner l’**origine** au colle
    ```
 
 3. Créer un fichier `attributions.json` comme `{"profiles":{"ancien_nom":"alice"},"lists":{"17":"alice"}}`. Pour retrouver les IDs de liste, consulter `SELECT id, name FROM paper_lists` sur la copie.
-4. Lancer `python migrate_legacy.py --source sauvegarde-veille.sqlite3 --dest "$VEILLE_DB" --mapping attributions.json`. La source est ouverte en lecture seule et doit être distincte de la destination. Le serveur refuse de démarrer directement sur une base historique. Ne pas importer les articles par HTTP avant la migration : la commande refuse une destination déjà remplie.
+4. Lancer `python migrate_legacy.py --source sauvegarde-veille.sqlite3 --dest "$VEILLE_DB" --mapping attributions.json`. La source est ouverte en lecture seule et doit être distincte de la destination. Le serveur refuse de démarrer directement sur une base historique. Ne pas importer d’articles via MCP avant la migration : la commande refuse une destination déjà remplie.
 5. Vérifier le rapport, fermer la base migrée, puis utiliser la procédure ci-dessous pour la charger dans **un volume neuf**. Les comptes ont déjà été créés dans cette base ; ne pas relancer l’initialisation des comptes avant le chargement.
 
 La migration reprend le catalogue et les Scites, puis les axes et listes attribués. Les anciennes notes par axe sont reprises seulement lorsque le contexte et les questions identifient l’axe sans ambiguïté. Les notes purement agrégées et les données non attribuées restent dans la sauvegarde, hors du serveur. Aucune inférence n’est déclenchée.

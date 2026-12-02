@@ -22,10 +22,10 @@ HEADERS = {'Authorization': f'Bearer {TOKEN}'}
 
 
 @contextmanager
-def live_server(db, **config):
+def live_server(db, *, hostname='127.0.0.1', **config):
     with socket.socket() as sock:
         sock.bind(('127.0.0.1', 0))
-        base = f'http://127.0.0.1:{sock.getsockname()[1]}'
+        base = f'http://{hostname}:{sock.getsockname()[1]}'
         app = create_asgi_app({'DB_PATH': db, 'SECRET_KEY': 'test-only', 'IMPORT_TOKEN': TOKEN,
                                'PUBLIC_URL': base, **config})
         server = uvicorn.Server(uvicorn.Config(app, lifespan='on', log_level='critical', ws='none'))

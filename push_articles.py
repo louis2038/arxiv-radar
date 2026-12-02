@@ -3,7 +3,6 @@
 import argparse
 import asyncio
 from datetime import timedelta
-from ipaddress import ip_address
 from itertools import chain
 import json
 import os
@@ -25,13 +24,6 @@ def _mcp_url(base: str) -> str:
         raise ValueError('Specify an HTTP(S) server origin, without credentials, path, query or fragment.')
     if parts.port == 0:
         raise ValueError('Specify a valid server port.')
-    if parts.scheme == 'http' and parts.hostname != 'localhost':
-        try:
-            loopback = ip_address(parts.hostname).is_loopback
-        except ValueError:
-            loopback = False
-        if not loopback:
-            raise ValueError('HTTPS is required outside loopback.')
     return base.rstrip('/') + '/mcp'
 
 
@@ -82,7 +74,7 @@ async def _push(url: str, token: str, batches) -> dict[str, int]:
 
     error = None
     try:
-        # Cleartext is allowed only on loopback; do not send its Bearer token through an environment proxy.
+        # Keep HTTP imports on the direct route, not through an environment proxy.
         async with httpx.AsyncClient(headers={'Authorization': f'Bearer {token}'}, timeout=30,
                                      trust_env=urlsplit(url).scheme == 'https', follow_redirects=False,
                                      event_hooks={'response': [reject_redirect]}) as http:

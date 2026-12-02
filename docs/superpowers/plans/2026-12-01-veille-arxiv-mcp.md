@@ -1,5 +1,7 @@
 # Import MCP natif — Implementation Plan
 
+> Plan historique exécuté. La restriction HTTPS hors boucle locale décrite ci-dessous a ensuite été supprimée pour le déploiement WireGuard ; voir la spécification et le README à jour.
+
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
 **Goal:** Remplacer l’import REST/UTCP par un seul outil MCP, `import_articles`, utilisable par le collecteur et les clients IA.
