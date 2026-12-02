@@ -1,109 +1,45 @@
 # Veille arXiv — serveur
 
-Un catalogue arXiv commun et des espaces privés : chaque compte possède ses axes de recherche (contexte et questions), ses évaluations, ses listes et ses réglages d’affichage. **Le catalogue de référence est sur le serveur** : `/data/articles.sqlite3`, dans le volume Podman `veille-data`, contient les articles et les données de compte. Le site et les évaluations des articles importés restent disponibles sans collecteur connecté. La collecte SciRate/arXiv tourne sur un autre poste et communique uniquement via MCP ; le serveur ne contient ni navigateur ni collecteur.
+Un catalogue arXiv partagé pour une équipe, avec un espace privé par compte. Chacun définit ses axes de recherche, filtre les articles et organise ses lectures en listes. Les évaluations, facultatives, restent propres à chaque axe et à chaque compte.
 
-## Déployer sur le VPN avec Podman
+Le serveur héberge l’interface web et le **catalogue de référence** : une base SQLite stockée dans le volume Podman `veille-data`. Le projet compagnon `veille_arxiv-collecteur` tourne sur un autre poste et envoie les articles via MCP. Le catalogue reste accessible quand le collecteur est hors ligne.
 
-Le déploiement de référence utilise Podman rootless ; Compose n’est pas requis. Depuis le dépôt :
+## Démarrer en local
+
+Prérequis : [Podman](https://podman.io/) sans privilèges root et `openssl`. Exécutez les commandes depuis ce dépôt :
 
 ```bash
 podman build -t localhost/veille-arxiv:local .
 podman volume create veille-data
+
+VEILLE_ENV_FILE="$HOME/.config/veille-arxiv/server.env"
+install -d -m 700 "$(dirname "$VEILLE_ENV_FILE")"
+(umask 077; cp -n .env.example "$VEILLE_ENV_FILE")
+chmod 600 "$VEILLE_ENV_FILE"
 ```
 
-Créer un fichier d’environnement **hors du dépôt**, lisible uniquement par l’exploitant (`chmod 600`). Exemple :
-
-```dotenv
-VEILLE_SESSION_SECRET=<secret-de-session-long-et-aleatoire>
-VEILLE_IMPORT_TOKEN=<autre-secret-long-et-aleatoire>
-VEILLE_PUBLIC_URL=http://127.0.0.1:8765
-VEILLE_SECURE_COOKIE=0
-# TYPESAFE_API_KEY=...
-# TYPESAFE_DEFAULT_MODEL=...
-```
-
-Générer deux valeurs différentes, par exemple avec `openssl rand -hex 32`. Ne pas réutiliser la clé d’import comme mot de passe ou secret de session. Sans clé TypeSafe, le catalogue, les comptes et les listes fonctionnent encore ; seule l’évaluation est désactivée. Les utilisateurs qui évaluent des articles consomment les crédits de la clé serveur.
+Dans `server.env`, renseignez `VEILLE_SESSION_SECRET` et `VEILLE_IMPORT_TOKEN` avec **deux valeurs différentes** générées par `openssl rand -hex 32`. Le jeton d’import peut rester vide si vous ne souhaitez pas ouvrir l’accès MCP. Aucune clé TypeSafe n’est nécessaire pour démarrer.
 
 ```bash
-VEILLE_ENV_FILE="$HOME/.config/veille-arxiv/server.env"
-export VEILLE_BIND_IP=127.0.0.1
-
-# Créer le premier compte. Le mot de passe est demandé sans être affiché.
 podman run --rm -it --env-file "$VEILLE_ENV_FILE" -v veille-data:/data \
   localhost/veille-arxiv:local flask --app veille_server create-account alice
 
 podman run -d --name veille-arxiv --env-file "$VEILLE_ENV_FILE" \
-  -v veille-data:/data -p "${VEILLE_BIND_IP}:8765:8765" \
-  localhost/veille-arxiv:local
+  -v veille-data:/data -p 127.0.0.1:8765:8765 localhost/veille-arxiv:local
 ```
 
-Par défaut, le port hôte écoute **uniquement sur la boucle locale**. Le collecteur accepte HTTP et HTTPS, sans restriction d’adresse. **N’utiliser HTTP que sur un trajet de confiance** : le mot de passe web et la clé MCP ne sont pas chiffrés par HTTP lui-même.
+Ouvrez **<http://127.0.0.1:8765>** et connectez-vous. Le catalogue démarre vide : envoyez des articles avec le collecteur ou avec un [client MCP](docs/import-mcp.md).
 
-**WireGuard et Podman sur la même machine, sans certificat :** remplacez `VEILLE_BIND_IP=127.0.0.1` dans la commande ci-dessus par l’IP WireGuard du serveur, par exemple `VEILLE_BIND_IP=10.0.0.1`. Dans `server.env`, indiquez `VEILLE_PUBLIC_URL=http://10.0.0.1:8765` et gardez `VEILLE_SECURE_COOKIE=0`. Le pare-feu doit permettre l’accès à `8765/tcp` uniquement via WireGuard ; ne publiez ni ne redirigez ce port depuis l’interface publique. Si vous avez déjà une redirection réservée aux paquets WireGuard vers le conteneur local, indiquez dans `VEILLE_PUBLIC_URL` l’origine exacte que les clients utilisent, port compris.
+## Guides
 
-**HTTPS via le VPN (facultatif) :** laissez le conteneur sur `127.0.0.1` et exposez le proxy HTTPS uniquement via le VPN, avec un certificat approuvé par les clients. Mettez l’origine exacte du proxy dans `VEILLE_PUBLIC_URL` et activez `VEILLE_SECURE_COOKIE=1`. Servez le site à la racine et transmettez `/mcp` sans redirection, en conservant `Authorization`, `Accept` et les en-têtes MCP. Pour `Host`, conservez le nom public déclaré ou celui du serveur loopback. Si le client envoie `Origin`, cet en-tête doit correspondre à `VEILLE_PUBLIC_URL`.
+- [Déployer sur un VPN](docs/deploiement.md) — WireGuard, HTTPS et configuration.
+- [Importer des articles via MCP](docs/import-mcp.md) — connexion, format et limites.
+- [Utiliser le catalogue](docs/utilisation.md) — axes, évaluations et listes privées.
+- [Administrer le serveur](docs/administration.md) — comptes, sauvegarde et restauration.
 
-- Pour ajouter un compte ou réinitialiser son mot de passe, relancer la commande d’administration ci-dessus avec `create-account` ou `reset-password`. Une réinitialisation invalide les sessions existantes du compte.
-- `podman logs veille-arxiv` affiche les journaux. Sauvegarder le volume avant toute mise à jour. Refaire `podman build`, puis `podman stop veille-arxiv && podman rm veille-arxiv` et relancer la commande `podman run` avec **le même volume `veille-data`**. Une évaluation en cours est interrompue au redémarrage, mais les résultats déjà enregistrés restent disponibles.
-- La séparation en deux dépôts ne change pas le schéma SQLite : une installation serveur déjà initialisée garde son volume et ses comptes. Si tu viens du catalogue local historique, suis plutôt la procédure de migration hors ligne ci-dessous.
-- Si un fournisseur Compose est installé, `VEILLE_ENV_FILE="$VEILLE_ENV_FILE" podman compose up -d --build` est une alternative au `podman run` (ne pas lancer les deux à la fois). `compose.yaml` reprend la même adresse de liaison et le volume `veille-data`.
+## Tests
 
-## Utiliser les axes et les listes
-
-1. Connectez-vous et créez un axe dans **Research axes**, avec un nom, un contexte et au moins une question. Markdown et LaTeX sont acceptés.
-2. Activez les axes souhaités dans **Active axes**, puis cochez les articles. La table affiche une colonne par axe actif et `—` pour une note absente. Pour le tri par score, choisissez l’axe à utiliser. Les filtres de score portent sur au moins un ou sur tous les axes actifs.
-3. **Review evaluation** vous montre les articles et les versions d’axe qui seront évalués ; **Confirm and send** déclenche l’envoi. Le modèle ne voit que les axes confirmés. Masquer un axe ne supprime pas ses notes. **Recalculate** force une nouvelle évaluation ; sinon les notes complètes déjà enregistrées sont réutilisées, y compris les résultats d’une version antérieure, signalés comme tels.
-4. **Save in list** enregistre votre sélection dans une liste privée. Le filtre **List** s’applique sans modifier le catalogue. **Remove from list** retire l’article de la liste, jamais de la base commune.
-
-Un appel TypeSafe peut regrouper plusieurs axes d’un même article, mais les notes ne sont pas agrégées. Chaque axe reçoit un score sur 100 issu des probabilités des quatre niveaux de pertinence, avec les poids d’affichage ajustables. Les détails montrent les probabilités, la confiance et le contexte séparément. Un compte ne peut pas lire les axes, l’historique ou les listes des autres comptes.
-
-## Envoyer des articles via MCP
-
-Le projet indépendant **`veille_arxiv-collecteur`** (`../veille_arxiv-collecteur/README.md` si les deux dépôts sont côte à côte) documente l’installation `uv`, la collecte et le renvoi d’un export existant. Ce dépôt serveur n’a pas besoin de ce dossier. Le cache SQLite et l’export restent sur le poste de collecte. Un nouvel envoi ne crée pas de doublons ; les métadonnées initiales restent intactes et seuls les relevés Scites strictement plus récents remplacent les précédents.
-
-- **Transport** : Streamable HTTP. **URL** : `http://10.0.0.1:8765/mcp` sur WireGuard, ou `https://veille.exemple-vpn/mcp` avec un proxy HTTPS. **En-tête personnalisé** : `Authorization: Bearer <clé d’import>` (fourni par le client pour la découverte aussi). Sans jeton côté serveur, l’accès MCP est fermé et le site reste utilisable. Ce serveur ne propose pas OAuth : le client doit accepter un Bearer personnalisé et pouvoir joindre le VPN. Certains clients MCP distants peuvent imposer HTTPS de leur côté.
-- **Seul outil** : `import_articles`, arguments `{"articles":[…]}`, résultat structuré `{"inserted":1,"existing":0}`. Maximum 100 articles et 1 Mio d’arguments JSON compacts par lot (2 Mio pour le corps HTTP complet). Les compteurs portent sur les IDs arXiv canoniques uniques ; les doublons au sein d’un lot sont invalides. Rien n’est évalué et la clé MCP ne donne aucun accès aux comptes, axes ou listes.
-- Les anciennes entrées `GET /utcp` et `POST /api/import/articles` ne sont plus disponibles. L’interface web conserve ses propres routes.
-
-## Reprendre une base existante sans la modifier
-
-1. Faire une sauvegarde cohérente, par exemple `sqlite3 articles.sqlite3 '.backup sauvegarde-veille.sqlite3'`. Conserver cette copie et le fichier d’origine. Ne jamais monter ni ouvrir le fichier historique en écriture depuis le conteneur.
-2. Dans un environnement Python 3.12 avec `requirements-server.txt`, choisir une **nouvelle** base, par exemple `veille-server.sqlite3`. Créer les comptes de destination :
-
-   ```bash
-   export VEILLE_DB="$PWD/veille-server.sqlite3"
-   export VEILLE_SESSION_SECRET="$(openssl rand -hex 32)"  # suffisant pour la commande locale
-   flask --app veille_server create-account alice
-   ```
-
-3. Créer un fichier `attributions.json` comme `{"profiles":{"ancien_nom":"alice"},"lists":{"17":"alice"}}`. Pour retrouver les IDs de liste, consulter `SELECT id, name FROM paper_lists` sur la copie.
-4. Lancer `python migrate_legacy.py --source sauvegarde-veille.sqlite3 --dest "$VEILLE_DB" --mapping attributions.json`. La source est ouverte en lecture seule et doit être distincte de la destination. Le serveur refuse de démarrer directement sur une base historique. Ne pas importer d’articles via MCP avant la migration : la commande refuse une destination déjà remplie.
-5. Vérifier le rapport, fermer la base migrée, puis utiliser la procédure ci-dessous pour la charger dans **un volume neuf**. Les comptes ont déjà été créés dans cette base ; ne pas relancer l’initialisation des comptes avant le chargement.
-
-La migration reprend le catalogue et les Scites, puis les axes et listes attribués. Les anciennes notes par axe sont reprises seulement lorsque le contexte et les questions identifient l’axe sans ambiguïté. Les notes purement agrégées et les données non attribuées restent dans la sauvegarde, hors du serveur. Aucune inférence n’est déclenchée.
-
-## Sauvegarder et restaurer le volume serveur
-
-Faire un instantané SQLite cohérent, même si le serveur tourne, avec la méthode `backup` :
-
-```bash
-umask 077
-podman exec veille-arxiv python -c 'import sqlite3; s = sqlite3.connect("file:/data/articles.sqlite3?mode=ro", uri=True); d = sqlite3.connect("/tmp/veille-backup.sqlite3"); s.backup(d); d.close(); s.close()'
-podman cp veille-arxiv:/tmp/veille-backup.sqlite3 ./veille-backup.sqlite3
-```
-
-Pour restaurer, utiliser d’abord un volume **distinct** et une copie de la sauvegarde (ou de la base migrée) :
-
-```bash
-podman volume create veille-restauration
-podman run --rm -i -v veille-restauration:/data localhost/veille-arxiv:local \
-  python -c 'import shutil, sys; f = open("/data/articles.sqlite3", "xb"); shutil.copyfileobj(sys.stdin.buffer, f); f.close()' \
-  < veille-backup.sqlite3
-```
-
-Le mode `xb` refuse d’écraser une base. Pour vérifier ou mettre en service la restauration, démarrer le conteneur avec `-v veille-restauration:/data` à la place du volume initial. Conserver l’ancien volume jusqu’à validation.
-
-## Développement et tests
+Dans un environnement virtuel Python 3.12 :
 
 ```bash
 python -m pip install -r requirements-server.txt
@@ -112,4 +48,8 @@ node tests/test_filters.js
 PYTHON="$(command -v python)" bash scripts/smoke-server.sh
 ```
 
-La recette Podman utilise un volume temporaire distinct. Elle vérifie que l’image ne contient pas de navigateur, que le seul outil MCP est `import_articles`, qu’un article importé puis renvoyé n’est pas dupliqué et qu’il reste visible après connexion et recréation du conteneur. Le client de test utilise le SDK officiel installé par `requirements-server.txt`. Aucun collecteur ni crédit TypeSafe n’est nécessaire.
+Le dernier test utilise Podman et `curl`. Il crée son propre volume, vérifie l’import MCP et la persistance du catalogue, puis nettoie ses ressources. Aucun navigateur, collecteur ni crédit TypeSafe n’est nécessaire.
+
+## Licence
+
+Le code et la documentation du projet sont sous [licence MIT](LICENSE). Les bibliothèques incluses conservent leurs [licences respectives](web/vendor/README.md).
