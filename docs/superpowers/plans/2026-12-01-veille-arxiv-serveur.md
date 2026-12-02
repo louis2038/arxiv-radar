@@ -1,5 +1,7 @@
 # Veille arXiv sur serveur privé Implementation Plan
 
+> Plan historique déjà exécuté. Pour la suite, le [plan MCP natif](2026-12-01-veille-arxiv-mcp.md) remplace l’import de la tâche 5 et adapte la recette Podman de la tâche 7, sans rejouer les autres tâches.
+
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
 **Goal:** Déployer via VPN un catalogue arXiv commun avec comptes, axes de recherche privés et un seul outil UTCP d’import.

@@ -24,6 +24,8 @@ Plusieurs utilisateurs accèdent via le VPN à la même veille scientifique. Le 
 
 ## Collecte et outil UTCP
 
+> Section historique : la [conception MCP native](2026-12-01-veille-arxiv-mcp-design.md) remplace ce contrat d’import pour la prochaine version.
+
 - `./collect.sh` continue de collecter SciRate et arXiv là où le navigateur fonctionne. Il garde son cache et son export locaux ; un mode d’envoi explicite permet de pousser le résultat ou de renvoyer un export existant sans recollecter. L’échec d’un envoi ne supprime pas l’export et doit être signalé avec un code de sortie non nul. Aucun navigateur, pilote ni profil de navigateur dans l’image du serveur.
 - Le manuel UTCP déclare exactement un outil, `import_articles`, utilisant `POST /api/import/articles`. Le contrat et l’appel sont vérifiés avec un client UTCP de référence. Le manuel peut être lu sur le VPN et ne contient aucun secret. L’appel utilise une clé d’import distincte des comptes, fournie à l’exécution dans `Authorization: Bearer …`. Cette clé ne peut lire ni écrire aucune donnée personnelle ; une session web seule ne peut pas importer.
 - Le corps est un lot JSON `{"articles": [...]}`. Chaque article contient `arxiv_id`, `date`, `authors`, `title`, `abstract` et `categories` au format de l’export actuel ; `scites` et `scites_fetched_at` sont facultatifs, mais doivent être fournis ensemble ou être tous deux absents/nuls. Le serveur fixe et documente des limites de taille ; le client découpe les gros exports en lots. La réponse indique combien d’articles sont nouveaux et combien sont déjà connus.
