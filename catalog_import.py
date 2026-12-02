@@ -4,23 +4,13 @@ from datetime import date, datetime, timezone
 import json
 from pathlib import Path
 import sqlite3
-from urllib.parse import urlsplit
 
 from article_store import ArticleStore
 
 MAX_ARTICLES = 100
 MAX_BODY_BYTES = 1_048_576
-IMPORT_PATH = '/api/import/articles'
 REQUIRED = ('arxiv_id', 'date', 'authors', 'title', 'abstract', 'categories')
 OPTIONAL = ('scites', 'scites_fetched_at')
-
-
-def import_url(base: str) -> str:
-    parts = urlsplit(base)
-    if (parts.scheme not in {'http', 'https'} or not parts.hostname or parts.username is not None
-            or parts.query or parts.fragment or parts.path not in ('', '/')):
-        raise ValueError('Specify an HTTP(S) server origin, without credentials, path, query or fragment.')
-    return base.rstrip('/') + IMPORT_PATH
 
 
 def _timestamp(value: str) -> datetime:
@@ -83,25 +73,3 @@ def import_articles(db: Path, articles: list[dict]) -> dict[str, int]:
         return dict(inserted=inserted, existing=len(validated)-inserted)
     finally:
         connection.close()
-
-
-def utcp_manual(base: str) -> dict:
-    string = {'type': 'string', 'minLength': 1}
-    strings = {'type': 'array', 'minItems': 1, 'items': string}
-    article = {'type': 'object', 'required': list(REQUIRED), 'additionalProperties': False, 'properties': {
-        'arxiv_id': string, 'date': {**string, 'format': 'date'}, 'authors': strings, 'title': string,
-        'abstract': string, 'categories': strings, 'scites': {'type': ['integer', 'null'], 'minimum': 0},
-        'scites_fetched_at': {'type': ['string', 'null'], 'format': 'date-time'},
-    }}
-    body = {'type': 'object', 'required': ['articles'], 'additionalProperties': False, 'properties': {
-        'articles': {'type': 'array', 'minItems': 1, 'maxItems': MAX_ARTICLES, 'items': article},
-    }}
-    return {'manual_version': '1.0.0', 'utcp_version': '1.2.0', 'tools': [{
-        'name': 'import_articles', 'description': 'Import or refresh one batch of arXiv articles. No model evaluation is requested.',
-        'inputs': {'type': 'object', 'required': ['body'], 'properties': {'body': body}},
-        'outputs': {'type': 'object', 'required': ['inserted', 'existing'], 'properties': {
-            key: {'type': 'integer', 'minimum': 0} for key in ('inserted', 'existing')}},
-        'tool_call_template': {'call_template_type': 'http', 'url': import_url(base), 'http_method': 'POST', 'body_field': 'body',
-                               'auth': {'auth_type': 'api_key', 'api_key': 'Bearer $VEILLE_IMPORT_TOKEN',
-                                        'var_name': 'Authorization', 'location': 'header'}},
-    }]}

@@ -22,11 +22,15 @@ image_built=true
 podman run --rm "$image" python -c $'from pathlib import Path\nfrom shutil import which\nfrom importlib.util import find_spec\nimport os\nassert os.getuid() != 0\nassert not any(which(x) for x in ("chromium", "google-chrome", "brave", "Xvfb", "chromedriver"))\nassert not any(find_spec(x) for x in ("selenium", "seleniumbase", "playwright"))\nassert not list(Path("/app").rglob("*.sqlite3")) and not list(Path("/app").rglob(".env"))\nassert not list(Path("/data").iterdir())'
 
 umask 077
-python3 - "$work/env" <<'PY'
+python=${PYTHON:-python3}
+"$python" - "$work/env" "$work/export.json" <<'PY'
+import json
 import secrets
 import sys
 from pathlib import Path
 Path(sys.argv[1]).write_text(f'VEILLE_SESSION_SECRET={secrets.token_urlsafe(32)}\nVEILLE_IMPORT_TOKEN={secrets.token_urlsafe(32)}\n')
+article = dict(arxiv_id='1706.03762', date='2017-06-12', title='Paper', abstract='Abstract', categories=['quant-ph'], authors=['Example'])
+Path(sys.argv[2]).write_text(json.dumps({'articles': [article]}))
 PY
 podman volume create "$name" >/dev/null
 volume_created=true
@@ -48,42 +52,37 @@ start() {
 }
 
 browser_request() {
-  python3 - "$url" "$work/env" "$1" <<'PY'
+  "$python" - "$url" <<'PY'
 import http.cookiejar
 import json
-from pathlib import Path
 import re
 import sys
 from urllib.parse import urlencode
-from urllib.request import build_opener, HTTPCookieProcessor, Request
-base, env, action = sys.argv[1:]
+from urllib.request import build_opener, HTTPCookieProcessor
+base = sys.argv[1]
 client = build_opener(HTTPCookieProcessor(http.cookiejar.CookieJar()))
-if action == 'import':
-    token = dict(line.split('=', 1) for line in Path(env).read_text().splitlines())['VEILLE_IMPORT_TOKEN']
-    article = dict(arxiv_id='1706.03762', date='2017-06-12', title='Paper', abstract='Abstract', categories=['quant-ph'], authors=['Example'])
-    request = Request(base + '/api/import/articles', json.dumps({'articles': [article]}).encode(),
-                      {'Content-Type': 'application/json', 'Authorization': f'Bearer {token}'})
-    with client.open(request, timeout=5) as response:
-        data = json.load(response)
-    print(data['inserted'], data['existing'])
-else:
-    with client.open(base + '/login', timeout=5) as response:
-        csrf = re.search(rb'name="csrf_token" value="([^"]+)"', response.read())[1].decode()
-    form = urlencode(dict(username='tester', password='test-password', csrf_token=csrf)).encode()
-    with client.open(base + '/login', form, timeout=5) as response:
-        assert response.url == base + '/', response.url
-    with client.open(base + '/api/data', timeout=5) as response:
-        data = json.load(response)
-    print(data['articles'][0]['arxiv_id'])
+with client.open(base + '/login', timeout=5) as response:
+    csrf = re.search(rb'name="csrf_token" value="([^"]+)"', response.read())[1].decode()
+form = urlencode(dict(username='tester', password='test-password', csrf_token=csrf)).encode()
+with client.open(base + '/login', form, timeout=5) as response:
+    assert response.url == base + '/', response.url
+with client.open(base + '/api/data', timeout=5) as response:
+    data = json.load(response)
+print(data['articles'][0]['arxiv_id'])
 PY
 }
 
+mcp_push() {
+  VEILLE_IMPORT_TOKEN=$(grep '^VEILLE_IMPORT_TOKEN=' "$work/env" | cut -d= -f2-) \
+    "$python" push_articles.py --server "$url" --input "$work/export.json"
+}
+
 start
-first_counts=$(browser_request import); test "$first_counts" = '1 0'
-replay_counts=$(browser_request import); test "$replay_counts" = '0 1'
-test "$(browser_request verify)" = '1706.03762'
+first_counts=$(mcp_push); test "$first_counts" = 'Import: 1 new articles, 0 already known.'
+replay_counts=$(mcp_push); test "$replay_counts" = 'Import: 0 new articles, 1 already known.'
+test "$(browser_request)" = '1706.03762'
 podman rm -f "$name" >/dev/null
 container_created=false
 start
-visible_id_after_recreate=$(browser_request verify); test "$visible_id_after_recreate" = '1706.03762'
-printf 'Podman smoke passed: loopback, authentication, deduplication and persistent SQLite.\n'
+visible_id_after_recreate=$(browser_request); test "$visible_id_after_recreate" = '1706.03762'
+printf 'Podman smoke passed: native MCP, loopback, web authentication, deduplication and persistent SQLite.\n'

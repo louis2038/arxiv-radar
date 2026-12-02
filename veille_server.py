@@ -11,7 +11,7 @@ from flask import Flask, abort, current_app, g, redirect, render_template_string
 from flask.cli import with_appcontext
 
 from axis_evaluations import AxisEvaluationService
-from catalog_import import IMPORT_PATH, MAX_BODY_BYTES, import_articles, utcp_manual
+from catalog_import import MAX_BODY_BYTES
 from server_store import NotFound, RevisionConflict, ServerStore
 
 WEB_ROOT = Path(__file__).resolve().parent / 'web'
@@ -60,7 +60,7 @@ def create_app(config: Mapping[str, Any] | None = None) -> Flask:
 
     @app.before_request
     def load_user():
-        if request.endpoint == 'receive_articles':
+        if request.url_rule is None:
             return None
         account_id = session.get('account_id')
         g.account_id = None
@@ -122,24 +122,6 @@ def create_app(config: Mapping[str, Any] | None = None) -> Flask:
         verify_csrf(request.form.get('csrf_token'))
         session.clear()
         return redirect(url_for('login'))
-
-    @app.get('/utcp')
-    def manual():
-        base = app.config['PUBLIC_URL']
-        if not base:
-            return {'error': 'Configure VEILLE_PUBLIC_URL on the server.'}, 503
-        return utcp_manual(base)
-
-    @app.post(IMPORT_PATH)
-    def receive_articles():
-        token = app.config['IMPORT_TOKEN']
-        header = request.headers.get('Authorization', '')
-        if not token or not secrets.compare_digest(header.encode(), f'Bearer {token}'.encode()):
-            return {'error': 'Import key required.'}, 401
-        body = json_body()
-        if set(body) != {'articles'}:
-            raise ValueError('Expected an articles array.')
-        return import_articles(db, body['articles'])
 
     @app.get('/api/data')
     def data():

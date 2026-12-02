@@ -37,12 +37,13 @@ podman run -d --name veille-arxiv --env-file "$VEILLE_ENV_FILE" \
   localhost/veille-arxiv:local
 ```
 
-Par défaut, le port hôte écoute **uniquement sur la boucle locale**. Pour un accès direct, remplacer `VEILLE_BIND_IP` par l’adresse attribuée au serveur **sur le VPN** et mettre l’origine correspondante dans `VEILLE_PUBLIC_URL`. Vérifier le pare-feu, les routes et l’absence de transfert de port public. Ne pas publier sur toutes les interfaces. L’accès direct en HTTP convient à la consultation via le tunnel et à l’envoi HTTP du collecteur ; pour le client UTCP de référence hors loopback, utiliser HTTPS.
+Par défaut, le port hôte écoute **uniquement sur la boucle locale**. Pour le collecteur et les clients MCP distants, utiliser **HTTPS via le VPN** : le collecteur refuse HTTP hors loopback. Laisser le conteneur publié sur `127.0.0.1` et rendre le proxy HTTPS accessible **uniquement via le VPN**. Vérifier le pare-feu, les routes et l’absence de transfert de port public.
 
-Avec un proxy HTTPS sur le même hôte, laisser le conteneur publié sur `127.0.0.1`, rendre le proxy accessible **uniquement via le VPN**, mettre son origine HTTPS dans `VEILLE_PUBLIC_URL` et activer `VEILLE_SECURE_COOKIE=1`. Utiliser un certificat approuvé par les clients. Le site et ses API doivent être servis à la racine de l’origine. Ne pas ouvrir un port public pour la validation de ce certificat.
+Mettre l’origine exacte du proxy (par exemple `https://veille.exemple-vpn`) dans `VEILLE_PUBLIC_URL` et activer `VEILLE_SECURE_COOKIE=1`. Utiliser un certificat approuvé par les clients. Servir le site à la racine et transmettre `/mcp` sans redirection, en conservant `Authorization`, `Accept` et les en-têtes MCP. Pour `Host`, conserver le nom public déclaré ou celui du serveur loopback. Si le client envoie `Origin`, cet en-tête doit correspondre à `VEILLE_PUBLIC_URL`. Ne pas ouvrir un port public pour la validation du certificat.
 
 - Pour ajouter un compte ou réinitialiser son mot de passe, relancer la commande d’administration ci-dessus avec `create-account` ou `reset-password`. Une réinitialisation invalide les sessions existantes du compte.
-- `podman logs veille-arxiv` affiche les journaux. Sauvegarder le volume avant toute mise à jour. Pour remplacer le conteneur, conserver le même volume `veille-data` ; supprimer le conteneur ne nécessite pas de supprimer le volume. Une évaluation en cours est interrompue au redémarrage, mais les résultats déjà enregistrés restent disponibles.
+- `podman logs veille-arxiv` affiche les journaux. Sauvegarder le volume avant toute mise à jour. Refaire `podman build`, puis `podman stop veille-arxiv && podman rm veille-arxiv` et relancer la commande `podman run` avec **le même volume `veille-data`**. Une évaluation en cours est interrompue au redémarrage, mais les résultats déjà enregistrés restent disponibles.
+- Pour passer d’UTCP à MCP, mettre à jour le collecteur en même temps que le serveur (`./install.sh` installe le SDK). Il n’y a pas de migration SQLite pour cette bascule ; ne pas recréer les comptes, le volume ni le cache du collecteur.
 - Si un fournisseur Compose est installé, `VEILLE_ENV_FILE="$VEILLE_ENV_FILE" podman compose up -d --build` est une alternative au `podman run` (ne pas lancer les deux à la fois). `compose.yaml` reprend la même adresse de liaison et le volume `veille-data`.
 
 ## Utiliser les axes et les listes
@@ -70,9 +71,13 @@ Le collecteur conserve son cache SQLite et son export JSON local. Pour pousser l
 .venv/bin/python push_articles.py --server https://veille.exemple-vpn --input articles.json
 ```
 
-La seconde commande n’ouvre pas le navigateur. Ces commandes utilisent désormais MCP : pour les essayer avant la bascule de l’image, lancer `python -m uvicorn veille_asgi:create_asgi_app --factory --host 127.0.0.1 --port 8765` avec un environnement serveur de test et utiliser l’origine `http://127.0.0.1:8765`. Un échec conserve l’export ; les lots acceptés restent enregistrés et réenvoyer ne crée pas de doublons. `POST /api/import/articles` (`Authorization: Bearer …`) reçoit `{"articles":[…]}`, 100 articles et 1 Mio par lot au maximum. La réponse `{"inserted":1,"existing":0}` compte les IDs arXiv canoniques uniques ; répéter un ID canonique dans le même lot est invalide. Les métadonnées initiales restent intactes et seuls les relevés de Scites strictement plus récents remplacent les précédents. L’import ne lance aucune évaluation.
+La seconde commande n’ouvre pas le navigateur. Donner l’**origine** au collecteur, sans `/mcp` : le CLI ajoute ce chemin, ne suit pas les redirections et n’utilise aucun modèle. Un échec conserve l’export ; les lots acceptés restent enregistrés et un nouvel envoi ne crée pas de doublons. Les métadonnées initiales restent intactes et seuls les relevés de Scites strictement plus récents remplacent les précédents.
 
-`GET /utcp` publie `import_articles` seul, sans clé intégrée. Avec `utcp==1.2.0` et `utcp-http==1.1.15`, enregistrer le manuel sous `veille`, fournir `veille_VEILLE_IMPORT_TOKEN` côté client, puis appeler `veille.import_articles` avec `{"body":{"articles":[…]}}`. Le plugin HTTP officiel exige HTTPS hors loopback ; l’envoi direct depuis le collecteur n’utilise pas ce plugin.
+### Connecter un client MCP
+
+- **Transport** : Streamable HTTP. **URL** : `https://veille.exemple-vpn/mcp`. **En-tête personnalisé** : `Authorization: Bearer <clé d’import>` (fourni par le client pour la découverte aussi). Sans jeton côté serveur, l’accès MCP est fermé et le site reste utilisable. Ce serveur ne propose pas OAuth : le client doit accepter un Bearer personnalisé et pouvoir joindre le VPN.
+- **Seul outil** : `import_articles`, arguments `{"articles":[…]}`, résultat structuré `{"inserted":1,"existing":0}`. Maximum 100 articles et 1 Mio d’arguments JSON compacts par lot (2 Mio pour le corps HTTP complet). Les compteurs portent sur les IDs arXiv canoniques uniques ; les doublons au sein d’un lot sont invalides. Rien n’est évalué et la clé MCP ne donne aucun accès aux comptes, axes ou listes.
+- Les anciennes entrées `GET /utcp` et `POST /api/import/articles` ne sont plus disponibles. L’interface web conserve ses propres routes.
 
 ## Reprendre une base existante sans la modifier
 
@@ -115,10 +120,10 @@ Le mode `xb` refuse d’écraser une base. Pour vérifier ou mettre en service l
 ## Développement et tests
 
 ```bash
-python -m pip install -r requirements.txt -r requirements-server.txt -r requirements-utcp-test.txt
+python -m pip install -r requirements.txt -r requirements-server.txt
 python -m unittest discover -s tests -t .
 node tests/test_filters.js
-bash scripts/smoke-server.sh
+PYTHON="$(command -v python)" bash scripts/smoke-server.sh
 ```
 
-La recette Podman construit une image, utilise un volume temporaire distinct et vérifie la connexion, l’import, le renvoi sans doublon et la persistance après recréation du conteneur. Les tests ne consomment pas de crédits TypeSafe. `python veille_ui.py --help` décrit le lancement local sur la boucle locale ; utiliser une base distincte du catalogue historique.
+La recette Podman construit une image, utilise un volume temporaire distinct et vérifie la connexion, l’import MCP avec le CLI, le renvoi sans doublon et la persistance après recréation du conteneur. Le Python hôte doit avoir installé `requirements-mcp.txt`. Les tests ne consomment pas de crédits TypeSafe. `python veille_ui.py --help` décrit le lancement local sur la boucle locale ; utiliser une base distincte du catalogue historique.

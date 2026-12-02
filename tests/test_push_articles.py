@@ -18,7 +18,7 @@ class PushTests(unittest.TestCase):
     def setUp(self):
         temp = TemporaryDirectory(); self.addCleanup(temp.cleanup)
         self.path = Path(temp.name) / 'articles.json'
-        self.url = self.enterContext(live_server(Path(temp.name) / 'test.sqlite3', block_legacy=True))
+        self.url = self.enterContext(live_server(Path(temp.name) / 'test.sqlite3'))
         self.sent = []
 
     def write_export(self, count, abstract='Abstract'):

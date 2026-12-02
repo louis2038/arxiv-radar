@@ -3,6 +3,8 @@
 !requirements-server.txt
 !requirements-model.txt
 !requirements-mcp.txt
+!veille_asgi.py
+!veille_mcp.py
 !veille_server.py
 !server_store.py
 !axis_evaluations.py
