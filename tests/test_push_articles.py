@@ -84,6 +84,11 @@ class PushTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'HTTPS'):
             push_export(self.path, 'http://example.test', TOKEN)
 
+    def test_cleartext_loopback_ignores_environment_proxies(self):
+        self.write_export(1)
+        with patch.dict('os.environ', {'HTTP_PROXY': 'http://127.0.0.1:0', 'NO_PROXY': ''}, clear=True):
+            self.assertEqual(push_export(self.path, self.url, TOKEN), {'inserted': 1, 'existing': 0})
+
     def test_never_follows_redirects_even_on_same_origin(self):
         self.write_export(1)
         requests = []

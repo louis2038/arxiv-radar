@@ -82,8 +82,10 @@ async def _push(url: str, token: str, batches) -> dict[str, int]:
 
     error = None
     try:
+        # Cleartext is allowed only on loopback; do not send its Bearer token through an environment proxy.
         async with httpx.AsyncClient(headers={'Authorization': f'Bearer {token}'}, timeout=30,
-                                     follow_redirects=False, event_hooks={'response': [reject_redirect]}) as http:
+                                     trust_env=urlsplit(url).scheme == 'https', follow_redirects=False,
+                                     event_hooks={'response': [reject_redirect]}) as http:
             async with streamable_http_client(url, http_client=http) as (read, write, _):
                 async with ClientSession(read, write, read_timeout_seconds=timedelta(seconds=30)) as session:
                     await session.initialize()
