@@ -1,0 +1,13 @@
+{% extends 'templates/account_layout.html' %}
+{% set title = 'Delete account' %}
+{% block content %}
+<section>
+  <p>This permanently deletes <strong>{{ account.username }}</strong> and its private workspace. The shared catalogue and other accounts are not deleted.</p>
+  <form class="account-form" action="{{ url_for('admin_delete', account_id=account.id) }}" method="post">
+    <input type="hidden" name="csrf_token" value="{{ csrf }}">
+    <label>Enter {{ account.username }} to confirm <input name="username" autocomplete="off" required></label>
+    <div class="account-actions"><button class="danger" type="submit">Delete permanently</button>
+      <a href="{{ url_for('admin_dashboard') }}">Cancel</a></div>
+  </form>
+</section>
+{% endblock %}

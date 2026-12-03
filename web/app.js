@@ -11,7 +11,11 @@ const fmt = value => value === null || value === undefined ? '—' : value.toFix
 function notice(message, error=false){$('notice').textContent=message; $('notice').classList.toggle('error',error);}
 async function api(path, body){
  const response = await fetch(path,body === undefined ? {} : {method:'POST',headers:{'Content-Type':'application/json','X-CSRF-Token':document.querySelector('meta[name="veille-token"]').content},body:JSON.stringify(body)});
- if(response.status===401){location.assign('/login');throw new Error('Sign in required.');}
+ if(response.status===401){
+  const error=await response.json().catch(()=>({}));
+  location.assign(error?.code==='delegation_expired'?'/admin/':'/login');
+  throw new Error('Sign in required.');
+ }
  const result=await response.json(); if(!response.ok) throw new Error(result.error || 'Server error.'); return result;
 }
 function axisControls(){

@@ -46,6 +46,11 @@ class ServerStore:
         ArticleStore(path).close()
         with cls(path) as store:
             store.connection.executescript('''
+                CREATE TABLE IF NOT EXISTS admin_identity (
+                    id INTEGER PRIMARY KEY CHECK (id = 1),
+                    password_hash TEXT NOT NULL,
+                    auth_revision INTEGER NOT NULL DEFAULT 1
+                );
                 CREATE TABLE IF NOT EXISTS axes (
                     id INTEGER PRIMARY KEY AUTOINCREMENT,
                     owner_id INTEGER NOT NULL REFERENCES accounts(id),
@@ -107,13 +112,16 @@ class ServerStore:
         return generate_password_hash(password, method='scrypt')
 
     def create_account(self, username: str, password: str) -> int:
-        values = (self._username(username), self._password_hash(password))
+        username = self._username(username)
+        if username == 'admin':
+            raise ValueError('This username is reserved.')
+        values = (username, self._password_hash(password))
         try:
             with self.connection:
                 cursor = self.connection.execute('INSERT INTO accounts(username, password_hash) VALUES (?, ?)', values)
                 return cursor.lastrowid
         except sqlite3.IntegrityError as exc:
-            raise ValueError('Account already exists.') from exc
+            raise RevisionConflict('Account already exists.') from exc
 
     def reset_password(self, username: str, password: str) -> None:
         values = (self._password_hash(password), self._username(username))
@@ -138,6 +146,65 @@ class ServerStore:
     def session_valid(self, account_id: int, revision: int) -> bool:
         return self.connection.execute('SELECT 1 FROM accounts WHERE id = ? AND auth_revision = ?',
                                        (account_id, revision)).fetchone() is not None
+
+    def set_admin_password(self, password: str) -> None:
+        password_hash = self._password_hash(password)
+        with self.connection:
+            self.connection.execute('''INSERT INTO admin_identity (id, password_hash) VALUES (1, ?)
+                ON CONFLICT(id) DO UPDATE SET password_hash = excluded.password_hash,
+                auth_revision = admin_identity.auth_revision + 1''', (password_hash,))
+
+    def admin_revision(self) -> int | None:
+        row = self.connection.execute('SELECT auth_revision FROM admin_identity WHERE id = 1').fetchone()
+        return row[0] if row else None
+
+    def authenticate_admin(self, username: str, password: str) -> int | None:
+        if username != 'admin' or not 1 <= len(password) <= 1024:
+            return None
+        row = self.connection.execute('SELECT password_hash, auth_revision FROM admin_identity WHERE id = 1').fetchone()
+        if row and check_password_hash(row['password_hash'], password):
+            return row['auth_revision']
+        return None
+
+    def account_identity(self, account_id: int) -> dict:
+        row = self.connection.execute('SELECT id, username, auth_revision FROM accounts WHERE id = ?',
+                                      (self._id(account_id),)).fetchone()
+        if row is None:
+            raise NotFound('Account not found.')
+        return dict(row)
+
+    def list_accounts(self) -> list[dict]:
+        return [dict(row) for row in self.connection.execute('SELECT id, username FROM accounts ORDER BY username')]
+
+    def change_password(self, account_id: int, revision: int, current: str, new: str) -> None:
+        row = self.connection.execute('SELECT password_hash, auth_revision FROM accounts WHERE id = ?',
+                                      (account_id,)).fetchone()
+        if row is None or row['auth_revision'] != revision:
+            raise RevisionConflict('This session has changed. Sign in again.')
+        if not 1 <= len(current) <= 1024 or not check_password_hash(row['password_hash'], current):
+            raise ValueError('Current password is incorrect.')
+        password_hash = self._password_hash(new)
+        with self.connection:
+            cursor = self.connection.execute('''UPDATE accounts SET password_hash = ?,
+                auth_revision = auth_revision + 1 WHERE id = ? AND auth_revision = ?''',
+                                             (password_hash, account_id, revision))
+            if not cursor.rowcount:
+                raise RevisionConflict('This session has changed. Sign in again.')
+
+    def delete_account(self, account_id: int, confirmation: str) -> None:
+        with self.connection:
+            self.connection.execute('BEGIN IMMEDIATE')
+            if self.account_identity(account_id)['username'] != confirmation:
+                raise ValueError('Enter the exact username to confirm deletion.')
+            request_ids = self.connection.execute('''SELECT DISTINCT r.request_id FROM axis_results r
+                JOIN axis_versions v ON v.id = r.axis_version_id JOIN axes a ON a.id = v.axis_id
+                WHERE a.owner_id = ? AND r.request_id IS NOT NULL''', (account_id,)).fetchall()
+            self.connection.execute('DELETE FROM account_settings WHERE owner_id = ?', (account_id,))
+            self.connection.execute('DELETE FROM account_lists WHERE owner_id = ?', (account_id,))
+            self.connection.execute('DELETE FROM axes WHERE owner_id = ?', (account_id,))
+            self.connection.execute('DELETE FROM accounts WHERE id = ?', (account_id,))
+            self.connection.executemany('''DELETE FROM axis_model_requests WHERE id = ? AND NOT EXISTS (
+                SELECT 1 FROM axis_results WHERE request_id = axis_model_requests.id)''', request_ids)
 
     @staticmethod
     def _name(value: str) -> str:

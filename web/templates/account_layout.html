@@ -1,0 +1,17 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>{{ title }} — Arxiv Radar</title>
+  <link rel="stylesheet" href="{{ url_for('web_asset', asset='style.css') }}">
+</head>
+<body>
+<main class="account-page">
+  <span class="eyebrow">ARXIV RADAR</span>
+  <h1>{{ title }}</h1>
+  {% if error %}<p role="alert" class="account-error">{{ error }}</p>{% endif %}
+  {% block content %}{% endblock %}
+</main>
+</body>
+</html>

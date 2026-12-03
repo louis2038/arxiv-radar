@@ -30,6 +30,12 @@ podman run -d --name veille-arxiv --env-file "$VEILLE_ENV_FILE" \
 
 Ouvrez **<http://127.0.0.1:8765>** et connectez-vous. Le catalogue démarre vide : envoyez des articles avec le collecteur ou avec un [client MCP](docs/import-mcp.md).
 
+## Comptes et administration
+
+Les utilisateurs connectés peuvent changer leur mot de passe sur `/change_password` en saisissant l’ancien. Ils doivent ensuite se reconnecter ; les autres sessions du même compte sont invalidées. En cas d’oubli, l’administrateur peut utiliser `flask --app veille_server reset-password NOM` dans le conteneur.
+
+Pour activer `/admin`, ouvrez un terminal privé et lancez `podman exec -it veille-arxiv flask --app veille_server set-admin-password`. Le navigateur demande ensuite l’identifiant `admin` et le mot de passe dans sa boîte de dialogue native. Utilisez HTTPS hors loopback ou tunnel WireGuard ; sur un poste partagé, fermez la fenêtre privée en fin d’administration. Le [guide d’administration](docs/administration.md) détaille la délégation et la suppression de comptes.
+
 ## Guides
 
 - [Déployer sur un VPN](docs/deploiement.md) — WireGuard, HTTPS et configuration.

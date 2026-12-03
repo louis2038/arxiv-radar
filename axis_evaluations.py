@@ -88,6 +88,14 @@ class AxisEvaluationService:
             self.reviews = {key: review for key, review in self.reviews.items()
                             if not any(axis['id'] == axis_id for axis in review['axes'])}
 
+    def delete_account(self, owner_id: int, confirmation: str) -> None:
+        with self.lock, ServerStore(self.db) as store:
+            if self.jobs.get(owner_id, {}).get('status') == 'running':
+                raise RevisionConflict('Wait for this account’s current evaluation to finish.')
+            store.delete_account(owner_id, confirmation)
+            self.reviews = {key: review for key, review in self.reviews.items() if review['owner_id'] != owner_id}
+            self.jobs.pop(owner_id, None)
+
     def worker(self, review: dict) -> None:
         owner_id = review['owner_id']
         status, message = 'done', 'Evaluation completed.'

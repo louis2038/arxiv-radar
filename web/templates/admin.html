@@ -1,0 +1,34 @@
+{% extends 'templates/account_layout.html' %}
+{% set title = 'Administration' %}
+{% block content %}
+<section aria-labelledby="account-list">
+  <h2 id="account-list">Accounts <span class="badge" aria-label="Total accounts">{{ accounts | length }}</span></h2>
+  {% if accounts %}
+  <div class="table-wrap"><table>
+    <thead><tr><th scope="col">Username</th><th scope="col">Actions</th></tr></thead>
+    <tbody>
+      {% for account in accounts %}
+      <tr><th scope="row">{{ account.username }}</th><td><div class="account-actions">
+        <form action="{{ url_for('admin_enter', account_id=account.id) }}" method="post">
+          <input type="hidden" name="csrf_token" value="{{ csrf }}">
+          <button type="submit" aria-label="Open workspace for {{ account.username }}">Open workspace</button>
+        </form>
+        <a href="{{ url_for('admin_delete', account_id=account.id) }}" aria-label="Delete {{ account.username }}">Delete</a>
+      </div></td></tr>
+      {% endfor %}
+    </tbody>
+  </table></div>
+  {% else %}<p>No accounts yet.</p>{% endif %}
+</section>
+<section aria-labelledby="create-account">
+  <h2 id="create-account">Create account</h2>
+  <form class="account-form" action="{{ url_for('admin_create') }}" method="post">
+    <input type="hidden" name="csrf_token" value="{{ csrf }}">
+    <label>Username <input name="username" autocomplete="off" pattern="[A-Za-z0-9_.\-]+" maxlength="80" required></label>
+    <label>Password <input type="password" name="new_password" autocomplete="new-password" maxlength="1024" required></label>
+    <label>Confirm password <input type="password" name="confirm_password" autocomplete="new-password" maxlength="1024" required></label>
+    <button type="submit">Create account</button>
+  </form>
+</section>
+<p class="hint">Your browser may remember admin credentials. On a shared computer, use a private window and close it when finished.</p>
+{% endblock %}

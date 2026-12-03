@@ -2,7 +2,17 @@
 
 ## Gérer les comptes
 
-Il n’y a pas d’inscription publique. Les comptes sont créés par l’administrateur. Pour créer `alice` :
+Il n’y a pas d’inscription publique. Pour activer l’écran d’administration sur un serveur déjà en fonctionnement, exécutez en terminal privé :
+
+```bash
+podman exec -it veille-arxiv flask --app veille_server set-admin-password
+```
+
+La commande initialise ou renouvelle le mot de passe de l’identité technique `admin`, sans l’afficher. Ouvrez `/admin` : la boîte de dialogue du navigateur demande `admin` et son mot de passe. Sans provisionnement l’administration est indisponible. Gardez HTTP Basic sur le loopback ou dans un tunnel WireGuard ; utilisez HTTPS partout ailleurs. Le navigateur peut garder ces identifiants en mémoire même après la déconnexion de l’application. Sur un poste partagé, ouvrez une fenêtre privée pour administrer, puis fermez-la entièrement.
+
+Le tableau permet de compter, créer et supprimer les comptes ainsi que d’ouvrir leur espace exactement comme eux, sauf pour le changement de mot de passe. Une délégation dure au plus 30 minutes et concerne tous les onglets de cette session de navigation : vérifiez le bandeau avant d’agir et utilisez le bouton de retour au tableau lorsque vous avez terminé. La suppression exige la ressaisie du nom et efface les données privées du compte, pas le catalogue commun ni les sauvegardes. Vérifiez une sauvegarde restaurable avant de supprimer des comptes. Une évaluation en cours dans le compte empêche sa suppression jusqu’à la fin.
+
+Vous pouvez aussi créer un compte ordinaire en CLI, par exemple `alice` :
 
 ```bash
 VEILLE_ENV_FILE="$HOME/.config/veille-arxiv/server.env"
@@ -10,7 +20,7 @@ podman run --rm -it --env-file "$VEILLE_ENV_FILE" -v veille-data:/data \
   localhost/veille-arxiv:local flask --app veille_server create-account alice
 ```
 
-Remplacez `create-account` par `reset-password` pour modifier un mot de passe. Le nouveau mot de passe est demandé sans être affiché. Une réinitialisation ferme les sessions existantes du compte.
+Un utilisateur connecté peut modifier son mot de passe sur `/change_password` avec son mot de passe actuel. En cas d’oubli, remplacez `create-account` par `reset-password` dans la commande ci-dessus. Le nouveau mot de passe est demandé sans être affiché. Un changement ou une réinitialisation invalide les sessions et délégations du compte. Continuez à utiliser `set-admin-password` pour l’identité technique.
 
 ## Sauvegarder le catalogue
 
